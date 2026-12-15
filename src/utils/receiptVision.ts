@@ -6,7 +6,7 @@ import { compressImage, fileToBase64 } from './imageCompress';
 export const MAX_RECEIPT_FILE_MB = 4;
 
 /** Таймаут запроса к Google Apps Script, мс. */
-export const RECEIPT_REQUEST_TIMEOUT_MS = 25_000;
+export const RECEIPT_REQUEST_TIMEOUT_MS = 45_000;
 
 export interface ReceiptVisionItem {
   name: string;

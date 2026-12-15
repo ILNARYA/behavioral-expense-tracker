@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import type { FamilyMember, UserProfile, FamilyInvite } from '../types';
 import { DEFAULT_APPS_SCRIPT_URL, getAppsScriptUrl, saveAppsScriptUrl } from '../config/api';
+import { isScannerGuardActive } from '../utils/scanGuard';
 
 export const DEMO_PIN = '1234';
 
@@ -405,6 +406,7 @@ export const FamilyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const [isLocked, setIsLocked] = useState<boolean>(() => {
     if (localStorage.getItem('app-is-demo') === 'true') return false;
+    if (isScannerGuardActive()) return false;
     const pin = localStorage.getItem('app-pin-code');
     const enabled = localStorage.getItem('app-pin-enabled') === 'true';
     return Boolean(enabled && pin);

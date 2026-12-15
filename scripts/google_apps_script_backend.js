@@ -15,7 +15,7 @@
  *    не раскрываются в браузере клиента и работают без региональных блокировок.
  * 5. Автоматическое создание всех листов и колонок в новой таблице.
  * 6. Нейросетевой OCR-шлюз к Gemini для распознавания фото- и PDF-чеков.
- * 7. Автоматический каскад моделей и Exponential Backoff при HTTP 503/429.
+ * 7. Мгновенный каскад моделей при HTTP 404/429/503 без задержек.
  *
  * ИНСТРУКЦИЯ ПО ДОБАВЛЕНИЮ ПЕРЕМЕННЫХ (Свойств скрипта):
  * 1. В левом меню редактора Apps Script нажмите на значок шестерёнки ⚙️ «Настройки проекта» (Project Settings).
@@ -39,6 +39,8 @@
  * 1. Проверяет GEMINI_API_KEY, GEMINI_KEY, API_KEY в ScriptProperties.
  * 2. Если в свойствах скрипта не задано — использует ключ, переданный из PWA (payload.apiKey).
  */
+var GEMINI_VISION_MODELS = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.1-flash-lite'];
+
 function getGeminiApiKey(passedKey) {
   try {
     var props = PropertiesService.getScriptProperties();
@@ -320,9 +322,9 @@ function doGet(e) {
       }
     }
 
-    // 0.5. Мгновенный тест конкретной модели Gemini (GET ?action=testModel&model=gemini-2.5-flash)
+    // 0.5. Мгновенный тест конкретной модели Gemini (GET ?action=testModel&model=gemini-4-hydrogen)
     if (action === 'testModel') {
-      var testModelName = (e && e.parameter && e.parameter.model) || 'gemini-2.5-flash';
+      var testModelName = (e && e.parameter && e.parameter.model) || GEMINI_VISION_MODELS[0];
       var testApiKey = getGeminiApiKey();
       if (!testApiKey) {
         return jsonResponse({ success: false, error: 'GEMINI_KEY_MISSING' });
@@ -884,7 +886,7 @@ function handleGeminiVision(payload) {
   }
   logToSheet('2. Проверка GEMINI_API_KEY', 'OK', 'API-ключ Gemini найден', 'ключ скрыт');
 
-  var models = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.1-flash-lite'];
+  var models = GEMINI_VISION_MODELS;
   var lastError = '';
 
   for (var m = 0; m < models.length; m++) {
@@ -910,7 +912,7 @@ function handleGeminiVision(payload) {
       generationConfig: generationConfig
     };
 
-    var maxAttempts = 2;
+    var maxAttempts = 1;
     for (var attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
         var options = {
@@ -968,11 +970,9 @@ function handleGeminiVision(payload) {
           }
           lastError = 'Пустой ответ модели ' + modelName + ': ' + responseText.substring(0, 300);
           break;
-        } else if (code === 503 || code === 429) {
+        } else if (code === 503 || code === 429 || code === 404) {
           lastError = 'HTTP ' + code + ' (' + modelName + '): ' + responseText;
-          if (attempt < maxAttempts) {
-            Utilities.sleep(1500 * attempt);
-          }
+          break;
         } else {
           lastError = 'HTTP ' + code + ' (' + modelName + '): ' + responseText;
           break;

@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Camera, Upload, X, Check, Loader2, Receipt, Store, Plus, Trash2,
   Sparkles, ChevronDown, ChevronLeft, Pencil, AlertCircle, FileText,
@@ -8,6 +8,7 @@ import { useFinance } from '../../context/FinanceContext';
 import { useReceiptScanner } from '../../hooks/useReceiptScanner';
 import { EXPENSE_CATEGORIES, getCategory, getCategoryIcon, guessCategoryId } from '../../data/categories';
 import { normalizeCategoryId } from '../../utils/receiptVision';
+import { refreshScannerGuard, startScannerGuard, stopScannerGuard } from '../../utils/scanGuard';
 import type { ExpenseSource, ReceiptItem } from '../../types/finance';
 import { formatCurrency } from '../../utils/formatters';
 
@@ -100,6 +101,21 @@ export const ReceiptScannerModal: React.FC<Props> = ({ isOpen, onClose, initialM
   const [openCategoryId, setOpenCategoryId] = useState<string | null>(null);
   const [demoLoading, setDemoLoading] = useState(false);
   const [demoStep, setDemoStep] = useState('');
+
+  useEffect(() => {
+    if (!isOpen) return;
+    startScannerGuard();
+    const timer = window.setInterval(refreshScannerGuard, 30_000);
+    const handleVisibility = () => {
+      if (!document.hidden) refreshScannerGuard();
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      stopScannerGuard();
+    };
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -317,7 +333,10 @@ export const ReceiptScannerModal: React.FC<Props> = ({ isOpen, onClose, initialM
             />
 
             <div
-              onClick={() => fileInputRef.current?.click()}
+              onClick={() => {
+                refreshScannerGuard();
+                fileInputRef.current?.click();
+              }}
               className="border-2 border-dashed border-purple-300 dark:border-purple-600/60 hover:border-purple-600 rounded-3xl p-6 text-center cursor-pointer bg-purple-50/40 dark:bg-[#1a202c]/50 transition-all group shadow-xs"
             >
               <div className="w-14 h-14 rounded-2xl bg-white dark:bg-[#161b26] text-purple-700 dark:text-purple-400 flex items-center justify-center mx-auto mb-2.5 shadow-md group-hover:scale-105 transition-transform">

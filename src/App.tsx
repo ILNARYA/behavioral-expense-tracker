@@ -12,6 +12,7 @@ import { FinanceProvider } from './context/FinanceContext';
 import { PinLockModal } from './components/security/PinLockModal';
 import { PinSetupModal } from './components/security/PinSetupModal';
 import { AuthPage } from './pages/AuthPage';
+import { isScannerGuardActive } from './utils/scanGuard';
 
 /** Пересоздаёт финансовое хранилище при смене пользователя / демо-режима. */
 const FinanceScope: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -23,8 +24,47 @@ const FinanceScope: React.FC<{ children: React.ReactNode }> = ({ children }) => 
   );
 };
 
+const AUTO_LOCK_HIDDEN_MS = 45_000;
+
 const AppContent: React.FC = () => {
-  const { isAuthenticated, showPinSetupModal, closePinSetup } = useFamily();
+  const { isAuthenticated, showPinSetupModal, closePinSetup, isLocked, isPinSet, pinCode, lockApp } = useFamily();
+
+  React.useEffect(() => {
+    if (!isAuthenticated || !isPinSet || !pinCode || isLocked) return;
+    let hiddenAt = 0;
+    let blurAt = 0;
+    const lockIfLongEnough = (since: number) => {
+      if (!since) return;
+      if (Date.now() - since >= AUTO_LOCK_HIDDEN_MS && !isScannerGuardActive()) {
+        lockApp();
+      }
+    };
+    const handleVisibility = () => {
+      if (document.hidden) {
+        hiddenAt = isScannerGuardActive() ? 0 : Date.now();
+        blurAt = 0;
+      } else {
+        lockIfLongEnough(hiddenAt);
+        hiddenAt = 0;
+      }
+    };
+    const handleBlur = () => {
+      if (document.hidden || isScannerGuardActive()) return;
+      blurAt = Date.now();
+    };
+    const handleFocus = () => {
+      lockIfLongEnough(blurAt);
+      blurAt = 0;
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('blur', handleBlur);
+    window.addEventListener('focus', handleFocus);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('blur', handleBlur);
+      window.removeEventListener('focus', handleFocus);
+    };
+  }, [isAuthenticated, isPinSet, pinCode, isLocked, lockApp]);
 
   React.useEffect(() => {
     if (!('serviceWorker' in navigator)) return;
