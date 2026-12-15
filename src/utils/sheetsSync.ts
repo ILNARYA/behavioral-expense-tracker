@@ -1,4 +1,4 @@
-import { getAppsScriptUrl } from '../config/api';
+import { fetchPullAllData, getAppsScriptUrl } from '../config/api';
 import type {
   CategoryBudget, Expense, ExpenseSource, MonthlyBudget, ReceiptItem,
 } from '../types/finance';
@@ -87,47 +87,52 @@ export async function fetchSheetRows<T = SheetRow>(table: string): Promise<T[]> 
   return (rows ?? []) as unknown as T[];
 }
 
+let allCloudInFlight: Promise<RemoteCloudData | null> | null = null;
+
 /**
  * Полная выгрузка из таблицы одним запросом (?action=pullAll).
+ * Lock общий для всех вызовов: параллельные вызовы получают один и тот же Promise.
  * Для старых развёртываний используется fallback на отдельные ?table=...
  */
 export async function fetchAllCloudData(): Promise<RemoteCloudData | null> {
+  if (allCloudInFlight) return allCloudInFlight;
+
   const url = getAppsScriptUrl();
   if (!url) return null;
 
-  try {
-    const res = await fetch(`${url}?action=pullAll`);
-    if (res.ok) {
-      const json = await res.json();
-      const data = json?.data;
-      if (json?.success && data && typeof data === 'object' && !Array.isArray(data)) {
-        return {
-          users: asRows(data.users),
-          receipts: asRows(data.receipts),
-          items: asRows(data.receipt_items ?? data.items),
-          budgets: asRows(data.budgets),
-          pullAllSupported: true,
-        };
-      }
+  const promise = (async (): Promise<RemoteCloudData | null> => {
+    const pullResult = await fetchPullAllData();
+    if (pullResult.data) {
+      const data = pullResult.data;
+      return {
+        users: asRows(data.users),
+        receipts: asRows(data.receipts),
+        items: asRows(data.receipt_items),
+        budgets: asRows(data.budgets),
+        pullAllSupported: true,
+      };
     }
-  } catch (e) {
-    console.warn('fetchAllCloudData pullAll error:', e);
-  }
 
-  const [users, receipts, items, budgets] = await Promise.all([
-    fetchSheetRowsRaw('users'),
-    fetchSheetRowsRaw('receipts'),
-    fetchSheetRowsRaw('receipt_items'),
-    fetchSheetRowsRaw('budgets'),
-  ]);
-  if (!users && !receipts && !items && !budgets) return null;
-  return {
-    users: users ?? [],
-    receipts: receipts ?? [],
-    items: items ?? [],
-    budgets: budgets ?? [],
-    pullAllSupported: false,
-  };
+    const [users, receipts, items, budgets] = await Promise.all([
+      fetchSheetRowsRaw('users'),
+      fetchSheetRowsRaw('receipts'),
+      fetchSheetRowsRaw('receipt_items'),
+      fetchSheetRowsRaw('budgets'),
+    ]);
+    if (!users && !receipts && !items && !budgets) return null;
+    return {
+      users: users ?? [],
+      receipts: receipts ?? [],
+      items: items ?? [],
+      budgets: budgets ?? [],
+      pullAllSupported: false,
+    };
+  })();
+
+  allCloudInFlight = promise.finally(() => {
+    allCloudInFlight = null;
+  });
+  return allCloudInFlight;
 }
 
 const pick = (row: SheetRow, keys: string[]): unknown => {

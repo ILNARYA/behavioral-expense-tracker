@@ -855,15 +855,27 @@ function handleSyncReceipt(ss, payload) {
 
   // Только после полной очистки старых строк пишем актуальный чек и его позиции.
   appendRecordToSheet(receiptSheet, receiptRecord);
+  var seenItemKeys = {};
+  var uniqueItems = [];
   for (var i = 0; i < items.length; i++) {
     var it = items[i] || {};
+    var itemId = String(it.id || '').trim();
+    var itemKey = itemId && itemId.indexOf('draft-') !== 0
+      ? 'id:' + itemId
+      : 'fallback:' + String(it.name || '').trim().toLowerCase() + '|' + Number(it.price || 0) + '|' + String(it.categoryId || it.category || 'other');
+    if (seenItemKeys[itemKey]) continue;
+    seenItemKeys[itemKey] = true;
+    uniqueItems.push(it);
+  }
+  for (var j = 0; j < uniqueItems.length; j++) {
+    var item = uniqueItems[j] || {};
     appendRecordToSheet(itemSheet, {
-      'ID_позиции': it.id || makeId('item'),
+      'ID_позиции': item.id || makeId('item'),
       'ID_чека': receiptId,
-      'Название': it.name || '',
-      'Цена': it.price || 0,
-      'Количество': it.qty || it.quantity || 1,
-      'Категория': it.categoryId || it.category || 'other'
+      'Название': item.name || '',
+      'Цена': item.price || 0,
+      'Количество': item.qty || item.quantity || 1,
+      'Категория': item.categoryId || item.category || 'other'
     });
   }
 
@@ -871,7 +883,7 @@ function handleSyncReceipt(ss, payload) {
   return jsonResponse({
     success: true,
     receiptId: receiptId,
-    itemsCount: items.length,
+    itemsCount: uniqueItems.length,
     duplicate: hadExisting,
     updated: hadExisting,
     removedReceipts: removedReceipts,

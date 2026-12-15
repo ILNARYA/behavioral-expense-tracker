@@ -95,6 +95,95 @@ export interface RemoteUsersFetchResult {
   error?: string;
 }
 
+export interface PullAllRawData {
+  users: any[];
+  receipts: any[];
+  receipt_items: any[];
+  budgets: any[];
+  invites: any[];
+}
+
+export interface PullAllResult {
+  data: PullAllRawData | null;
+  error?: unknown;
+  message?: string;
+}
+
+let pullAllInFlight: Promise<PullAllResult> | null = null;
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function isNetworkError(error: unknown): boolean {
+  if (!error) return false;
+  const message = error instanceof Error ? error.message : String(error);
+  return error instanceof TypeError || /network|failed to fetch|load failed/i.test(message);
+}
+
+async function fetchPullAllOnce(url: string): Promise<PullAllResult> {
+  try {
+    const res = await fetchWithTimeout(`${url}?action=pullAll`, { method: 'GET' });
+    if (!res.ok) return { data: null, message: `HTTP ${res.status}` };
+    const json = await res.json();
+    const remoteData = json?.data;
+    if (
+      json?.success &&
+      remoteData &&
+      typeof remoteData === 'object' &&
+      !Array.isArray(remoteData) &&
+      Array.isArray(remoteData.users)
+    ) {
+      return {
+        data: {
+          users: remoteData.users,
+          receipts: Array.isArray(remoteData.receipts) ? remoteData.receipts : [],
+          receipt_items: Array.isArray(remoteData.receipt_items)
+            ? remoteData.receipt_items
+            : Array.isArray(remoteData.items)
+              ? remoteData.items
+              : [],
+          budgets: Array.isArray(remoteData.budgets) ? remoteData.budgets : [],
+          invites: Array.isArray(remoteData.invites) ? remoteData.invites : [],
+        },
+      };
+    }
+    return { data: null, message: String(json?.message || json?.error || '') };
+  } catch (err: any) {
+    return {
+      data: null,
+      error: err,
+      message: err?.name === 'AbortError' ? 'Превышен таймаут запроса' : err?.message || 'Ошибка сети',
+    };
+  }
+}
+
+/**
+ * Единый lock/deduplication для pullAll.
+ * Если запрос уже выполняется — возвращается тот же Promise.
+ * При NetworkError делается 1 повтор через 800 мс.
+ */
+export async function fetchPullAllData(): Promise<PullAllResult> {
+  if (pullAllInFlight) return pullAllInFlight;
+
+  const url = getAppsScriptUrl();
+  if (!url) {
+    return { data: null, message: 'URL Google Apps Script не настроен' };
+  }
+
+  const promise = (async (): Promise<PullAllResult> => {
+    let attempt = await fetchPullAllOnce(url);
+    if (!attempt.data && isNetworkError(attempt.error)) {
+      await sleep(800);
+      attempt = await fetchPullAllOnce(url);
+    }
+    return attempt;
+  })();
+
+  pullAllInFlight = promise.finally(() => {
+    pullAllInFlight = null;
+  });
+  return pullAllInFlight;
+}
+
 /**
  * Строгая загрузка пользователей: ?action=pullAll с fallback на ?table=users.
  * Возвращает реальную ошибку соединения, чтобы экран входа не путал её с «пользователь не найден».
@@ -107,25 +196,11 @@ export async function fetchRemoteUsersStrict(): Promise<RemoteUsersFetchResult> 
 
   let pullError = '';
   try {
-    const pullRes = await fetchWithTimeout(`${url}?action=pullAll`, { method: 'GET' });
-    if (pullRes.ok) {
-      const pullJson = await pullRes.json();
-      const remoteData = pullJson?.data;
-      if (
-        pullJson?.success &&
-        remoteData &&
-        typeof remoteData === 'object' &&
-        !Array.isArray(remoteData) &&
-        Array.isArray(remoteData.users)
-      ) {
-        return { ok: true, users: remoteData.users as RemoteUserRecord[] };
-      }
-      if (pullJson?.message || pullJson?.error) {
-        pullError = String(pullJson.message || pullJson.error);
-      }
-    } else {
-      pullError = `HTTP ${pullRes.status}`;
+    const pullResult = await fetchPullAllData();
+    if (pullResult.data) {
+      return { ok: true, users: pullResult.data.users as RemoteUserRecord[] };
     }
+    pullError = pullResult.message || (pullResult.error instanceof Error ? pullResult.error.message : '');
   } catch (err: any) {
     pullError = err?.name === 'AbortError' ? 'Превышен таймаут запроса' : err?.message || 'Ошибка сети';
   }

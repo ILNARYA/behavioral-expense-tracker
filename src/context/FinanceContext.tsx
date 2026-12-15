@@ -64,6 +64,33 @@ function removeFromQueue(key: string, value: string): void {
   writeStringArray(key, readStringArray(key).filter((item) => item !== value));
 }
 
+/**
+ * Убирает дубликаты позиций внутри одного чека.
+ * По ID_позиции; для пустых/черновых draft-... ID — по связке название + цена + категория.
+ */
+function dedupeReceiptItems(items: ReceiptItem[]): ReceiptItem[] {
+  const seenIds = new Set<string>();
+  const seenFallback = new Set<string>();
+  const result: ReceiptItem[] = [];
+
+  for (const item of items) {
+    const rawId = String(item.id || '').trim();
+    const isDraft = !rawId || rawId.startsWith('draft-');
+    const fallbackKey = `${String(item.name || '').trim().toLowerCase()}|${Number(item.price || 0)}|${String(item.categoryId || 'other')}`;
+
+    if (isDraft) {
+      if (seenFallback.has(fallbackKey)) continue;
+      seenFallback.add(fallbackKey);
+      result.push({ ...item, id: rawId || `row-${fallbackKey}` });
+    } else {
+      if (seenIds.has(rawId)) continue;
+      seenIds.add(rawId);
+      result.push(item);
+    }
+  }
+  return result;
+}
+
 export interface CloudSyncNotice {
   kind: 'success' | 'error' | 'warning';
   message: string;
@@ -253,6 +280,7 @@ export const FinanceProvider: FC<{ children: ReactNode }> = ({ children }) => {
     );
     const cloudReceipt: Expense = {
       ...expense,
+      items: dedupeReceiptItems(expense.items),
       memberId: localMember?.personalId || localMember?.id || userProfile.personalId || expense.memberId,
     };
 
@@ -571,6 +599,7 @@ export const FinanceProvider: FC<{ children: ReactNode }> = ({ children }) => {
           );
           const cloudReceipt: Expense = {
             ...expense,
+            items: dedupeReceiptItems(expense.items),
             memberId: localMember?.personalId || localMember?.id || userProfile.personalId || expense.memberId,
           };
           const res = await syncReceiptToSheets(cloudReceipt);
@@ -636,16 +665,19 @@ export const FinanceProvider: FC<{ children: ReactNode }> = ({ children }) => {
 
       const remoteExpenses = mapRemoteReceipts(cloud.receipts, cloud.items).map((expense) => {
         const member = resolveMember(expense.memberId);
+        const items = dedupeReceiptItems(expense.items);
         // Если владелец в строке чека пустой — привязываем чек к текущему пользователю, а не отбрасываем.
         if (!expense.memberId) {
           return {
             ...expense,
+            items,
             memberId: fallbackOwnerId,
             memberName: expense.memberName || fallbackOwnerName || undefined,
           };
         }
         return {
           ...expense,
+          items,
           memberId: member?.id || expense.memberId,
           memberName: expense.memberName || member?.name || undefined,
         };
@@ -653,7 +685,9 @@ export const FinanceProvider: FC<{ children: ReactNode }> = ({ children }) => {
       const deletedSet = new Set(readStringArray(DELETED_EXPENSES_KEY));
       const dirtyReceipts = new Set(readStringArray(DIRTY_EXPENSES_KEY));
       setExpenses((prev) => {
-        const merged = new Map(prev.map((expense) => [expense.id, expense]));
+        const merged = new Map(
+          prev.map((expense) => [expense.id, { ...expense, items: dedupeReceiptItems(expense.items) }]),
+        );
         for (const remote of remoteExpenses) {
           if (deletedSet.has(remote.id)) continue;
           if (dirtyReceipts.has(remote.id) && merged.has(remote.id)) continue;
