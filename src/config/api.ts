@@ -164,22 +164,24 @@ export async function appendUserToRemoteSheet(user: {
       parent: 'Родственник / Родитель',
       child: 'Ребёнок',
     };
+    const data: Record<string, string> = {
+      'ID_Пользователя': user.id,
+      'Персональный_ID': user.personalId,
+      'Фамилия': user.lastName,
+      'Имя': user.firstName,
+      'Отчество': user.middleName || '',
+      'Роль_в_семье': roleLabels[user.familyRole || ''] || user.familyRole || 'Глава семьи',
+      'Email': user.email.toLowerCase().trim(),
+      'Дата_регистрации': new Date().toISOString(),
+    };
+    // Пароль передаём только при регистрации/смене, чтобы не затереть его при синхронизации профиля.
+    if (user.password) data['Пароль_хэш'] = user.password;
     const payload = {
       action: 'verifyAndRegister',
       email: user.email.toLowerCase().trim(),
       code: 'VERIFIED_OTP',
       table: 'users',
-      data: {
-        'ID_Пользователя': user.id,
-        'Персональный_ID': user.personalId,
-        'Фамилия': user.lastName,
-        'Имя': user.firstName,
-        'Отчество': user.middleName || '',
-        'Роль_в_семье': roleLabels[user.familyRole || ''] || user.familyRole || 'Глава семьи',
-        'Email': user.email.toLowerCase().trim(),
-        'Пароль_хэш': user.password || '',
-        'Дата_регистрации': new Date().toISOString(),
-      },
+      data,
       profile: {
         id: user.id,
         personalId: user.personalId,

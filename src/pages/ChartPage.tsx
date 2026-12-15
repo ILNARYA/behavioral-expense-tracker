@@ -6,6 +6,7 @@ import { useFinance } from '../context/FinanceContext';
 import { useFamily } from '../context/FamilyContext';
 import { getCategory } from '../data/categories';
 import { formatCurrency } from '../utils/formatters';
+import { expenseBelongsToMember } from '../utils/memberScope';
 import type { Expense } from '../types/finance';
 
 type ChartMode = 'bars' | 'cumulative';
@@ -273,11 +274,7 @@ const ChartPage: React.FC = () => {
 
   const scopedExpenses = useMemo(() => {
     if (viewScope === 'personal' && activeMember) {
-      return expenses.filter(
-        (e) =>
-          e.memberId === activeMember.id ||
-          (!e.memberId && e.memberName?.toLowerCase() === activeMember.name.toLowerCase()),
-      );
+      return expenses.filter((e) => expenseBelongsToMember(e, activeMember));
     }
     return expenses;
   }, [expenses, viewScope, activeMember]);

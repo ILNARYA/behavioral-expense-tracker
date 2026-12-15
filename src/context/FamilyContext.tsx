@@ -2,6 +2,8 @@ import React, { createContext, useContext, useState, useEffect } from 'react';
 import type { FamilyMember, UserProfile, FamilyInvite } from '../types';
 import { DEFAULT_APPS_SCRIPT_URL, getAppsScriptUrl, saveAppsScriptUrl } from '../config/api';
 import { isScannerGuardActive } from '../utils/scanGuard';
+import { fetchAllCloudData } from '../utils/sheetsSync';
+import { ROLE_LABELS, cacheUserLocally, normalizeRemoteUser } from '../utils/remoteUser';
 
 export const DEMO_PIN = '1234';
 
@@ -278,6 +280,9 @@ const clearFinanceStorage = () => {
   localStorage.removeItem('app-monthly-budgets');
   localStorage.removeItem('app-budget-adjustments');
   localStorage.removeItem('app-wishlist-v1');
+  localStorage.removeItem('app-sync-dirty-expenses');
+  localStorage.removeItem('app-sync-dirty-budgets');
+  localStorage.removeItem('app-sync-deleted-expenses');
 };
 
 /** Повторный вход того же пользователя сохраняет его чеки и бюджеты. */
@@ -859,40 +864,84 @@ export const FamilyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   };
 
   const syncWithGoogleSheets = async (): Promise<boolean> => {
-    const now = Date.now();
-    setLastSyncTime(now);
-    localStorage.setItem('app-last-sync-time', String(now));
-
     if (!appsScriptUrl) {
-      await new Promise((r) => setTimeout(r, 600));
       setGoogleAccount((prev) => ({
         ...prev,
-        lastSynced: 'Только что (локально)',
+        lastSynced: 'Локальный режим (облако не подключено)',
       }));
-      return true;
+      return false;
     }
 
     try {
-      const res = await fetch(`${appsScriptUrl}?table=expenses`);
-      const json = await res.json();
-      if (json && json.data && Array.isArray(json.data)) {
-        const synced = json.data.map((r: any) => ({
-          id: String(r['ID_Траты'] || crypto.randomUUID()),
-          date: String(r['Дата'] || new Date().toISOString().split('T')[0]),
-          category: r['Категория_расхода'] || 'doctor',
-          title: String(r['Название_услуги_или_лекарства'] || 'Медицинская услуга'),
-          amount: Number(r['Сумма_руб'] || 0),
-          doctor: r['Клиника_или_Врач'] ? String(r['Клиника_или_Врач']) : undefined,
-          specialty: r['Специальность'] ? String(r['Специальность']) : undefined,
+      const cloud = await fetchAllCloudData();
+      if (!cloud) throw new Error('Нет ответа от Google Apps Script');
+
+      const remoteUsers = cloud.users
+        .map((row) => normalizeRemoteUser(row))
+        .filter((u) => u.email || u.personalId || u.id);
+
+      remoteUsers.forEach((user) => cacheUserLocally(user));
+
+      const currentRemote = remoteUsers.find(
+        (u) =>
+          (u.email && userProfile.email && u.email.toLowerCase() === userProfile.email.toLowerCase()) ||
+          (u.personalId && userProfile.personalId && u.personalId === userProfile.personalId),
+      );
+      if (currentRemote) {
+        setUserProfile((prev) => ({
+          ...prev,
+          id: currentRemote.id || prev.id,
+          personalId: currentRemote.personalId || prev.personalId,
+          firstName: currentRemote.firstName || prev.firstName,
+          lastName: currentRemote.lastName || prev.lastName,
+          middleName: currentRemote.middleName || prev.middleName,
+          familyRole: currentRemote.familyRole || prev.familyRole,
+          familyName:
+            currentRemote.familyName && currentRemote.familyName !== 'Моя семья'
+              ? currentRemote.familyName
+              : prev.familyName,
         }));
-        if (synced.length > 0) {
-          localStorage.setItem('app-expenses-list', JSON.stringify(synced));
-        }
       }
 
+      setMembers((prev) => {
+        const next = [...prev];
+        for (const user of remoteUsers) {
+          const alreadyExists = next.some(
+            (member) =>
+              member.id === user.id ||
+              (member.personalId &&
+                user.personalId &&
+                member.personalId.toUpperCase() === String(user.personalId).toUpperCase()),
+          );
+          if (alreadyExists) continue;
+          next.push({
+            id: user.id,
+            name: user.firstName || 'Пользователь',
+            lastName: user.lastName || '',
+            personalId: user.personalId || '',
+            role: user.familyRole || 'head',
+            roleLabel: ROLE_LABELS[user.familyRole as keyof typeof ROLE_LABELS] || 'Глава семьи',
+            birthYear: 1995,
+            gender: 'male',
+            bloodType: 'A(II) Rh+',
+            policyOMS: '',
+            avatar: `${(user.firstName || 'П').slice(0, 1)}${(user.lastName || '').slice(0, 1)}`.toUpperCase(),
+            color: user.familyRole === 'spouse' ? '#ec4899' : user.familyRole === 'child' ? '#3b82f6' : '#7c3aed',
+            healthScore: 0,
+            analysesCount: 0,
+            expensesTotal: 0,
+            inviteStatus: 'active',
+          });
+        }
+        return next;
+      });
+
+      const now = Date.now();
+      setLastSyncTime(now);
+      localStorage.setItem('app-last-sync-time', String(now));
       setGoogleAccount((prev) => ({
         ...prev,
-        lastSynced: 'Только что (Google Sheets API)',
+        lastSynced: 'Только что (Google Таблица)',
       }));
       return true;
     } catch (err) {
@@ -904,6 +953,13 @@ export const FamilyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       return false;
     }
   };
+
+  useEffect(() => {
+    if (!isAuthenticated || isDemoMode || !appsScriptUrl || !userProfile.email) return;
+    void syncWithGoogleSheets();
+    // Автоматический Cloud Pull пользователей семьи при входе и восстановлении сессии.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAuthenticated, isDemoMode, appsScriptUrl, userProfile.email, userProfile.personalId]);
 
   const login = (credentials?: { email?: string; personalId?: string; password?: string; userData?: any }): boolean => {
     // 1. If explicit verified user profile is passed (from AuthPage)
@@ -1073,7 +1129,7 @@ export const FamilyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       policyDMS: data.policyDMS || '',
       avatar: `${(data.firstName || 'Н').slice(0, 1)}${(data.lastName || 'П').slice(0, 1)}`.toUpperCase(),
       familyRole: data.familyRole || 'head',
-      familyName: 'Моя семья',
+      familyName: data.familyName || 'Моя семья',
       googleConnected: true,
     };
 
@@ -1113,7 +1169,7 @@ export const FamilyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setMembers([newMember]);
     setInvites([]);
     setActiveMemberId(newMember.id);
-    setFamilyNameState('Моя семья');
+    setFamilyNameState(newProfile.familyName);
     setIsAuthenticatedState(true);
     setIsDemoModeState(false);
     localStorage.setItem('app-is-demo', 'false');

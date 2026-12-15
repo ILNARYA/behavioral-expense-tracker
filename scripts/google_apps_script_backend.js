@@ -129,22 +129,13 @@ function testSendEmail() {
 }
 
 /**
- * Логирование ошибок и системных событий в специальный лист «Логи_и_Ошибки».
+ * Логирование ошибок и системных событий в лист «Логи_API».
  */
 function logErrorToSheet(module, errorDesc, userEmail, details) {
   try {
-    var ss = getSpreadsheet();
-    var logSheet = ss.getSheetByName('Логи_и_Ошибки');
-    if (!logSheet) {
-      logSheet = ss.insertSheet('Логи_и_Ошибки');
-      logSheet.appendRow(['Дата_и_Время', 'Модуль', 'Тип', 'Описание_Ошибки', 'Email', 'Детали_Запроса']);
-      var hdr = logSheet.getRange(1, 1, 1, 6);
-      hdr.setFontWeight('bold');
-      hdr.setBackground('#fee2e2');
-      hdr.setFontColor('#991b1b');
-    }
-    var now = new Date().toISOString();
-    logSheet.appendRow([now, module, 'ERROR', String(errorDesc).substring(0, 500), userEmail || '', String(details || '').substring(0, 500)]);
+    var message = String(errorDesc || '').substring(0, 400);
+    if (userEmail) message += ' | Email: ' + String(userEmail).substring(0, 100);
+    logToSheet('ОШИБКА: ' + String(module || 'system'), 'ERROR', message, String(details || ''));
   } catch (e) {
     Logger.log('Could not log error to sheet: ' + e);
   }
@@ -188,23 +179,32 @@ const SHEET_NAMES = {
   CODES: 'Коды_Верификации',
   RECEIPTS: 'Расходы_Чеки',
   RECEIPT_ITEMS: 'Позиции_Чека',
-  BUDGETS: 'Месячные_Бюджеты'
+  BUDGETS: 'Месячные_Бюджеты',
+  INVITES: 'Семейные_Инвайты',
+  LOGS: 'Логи_API'
 };
+
+const ACTIVE_SHEET_NAMES = [
+  SHEET_NAMES.USERS,
+  SHEET_NAMES.CODES,
+  SHEET_NAMES.RECEIPTS,
+  SHEET_NAMES.RECEIPT_ITEMS,
+  SHEET_NAMES.BUDGETS,
+  SHEET_NAMES.INVITES,
+  SHEET_NAMES.LOGS
+];
 
 function resolveSheet(ss, key) {
   var nameMap = {
-    'users': ['users', 'Пользователи_и_Семья'],
-    'codes': ['Коды_Верификации', 'codes'],
-    'receipts': ['Расходы_Чеки', 'receipts'],
-    'receipt_items': ['Позиции_Чека', 'receipt_items'],
-    'budgets': ['Месячные_Бюджеты', 'budgets']
+    'users': SHEET_NAMES.USERS,
+    'codes': SHEET_NAMES.CODES,
+    'receipts': SHEET_NAMES.RECEIPTS,
+    'receipt_items': SHEET_NAMES.RECEIPT_ITEMS,
+    'budgets': SHEET_NAMES.BUDGETS,
+    'invites': SHEET_NAMES.INVITES
   };
-  var candidates = nameMap[key] || [key];
-  for (var i = 0; i < candidates.length; i++) {
-    var sh = ss.getSheetByName(candidates[i]);
-    if (sh) return sh;
-  }
-  return getOrCreateSheet(ss, candidates[0]);
+  var name = nameMap[key] || key;
+  return ss.getSheetByName(name) || getOrCreateSheet(ss, name);
 }
 
 function getOrCreateSheet(ss, name, headers) {
@@ -239,9 +239,35 @@ function initializeAllSheets(ss) {
   getOrCreateSheet(ss, SHEET_NAMES.BUDGETS, [
     'Месяц', 'Общий_лимит', 'Лимиты_категорий_JSON', 'Пользователь_ID'
   ]);
-  getOrCreateSheet(ss, 'Логи_и_Ошибки', [
-    'Дата_и_Время', 'Модуль', 'Тип', 'Описание_Ошибки', 'Email', 'Детали_Запроса'
+  getOrCreateSheet(ss, SHEET_NAMES.INVITES, [
+    'ID', 'От_Пользователя_ID', 'От_Имя', 'От_Фамилия', 'Кому_Персональный_ID',
+    'Название_семьи', 'Роль', 'Роль_Текст', 'Статус', 'Создан'
   ]);
+  getOrCreateSheet(ss, SHEET_NAMES.LOGS, [
+    'Время', 'Этап', 'Статус', 'Сообщение / Ошибка', 'Детали (модель / размер)'
+  ]);
+}
+
+/** Удаляет только устаревшие листы, никогда не затрагивая актуальные. */
+function cleanupLegacySheets(ss) {
+  var legacyNames = [
+    'Медицинские_Расходы',
+    'Анализы_и_Биомаркеры',
+    'Индекс_Здоровья_Сводка',
+    'Пользователи_и_Семьи',
+    'Логи_и_Ошибки'
+  ];
+  var removed = [];
+  for (var i = 0; i < legacyNames.length; i++) {
+    var name = legacyNames[i];
+    if (ACTIVE_SHEET_NAMES.indexOf(name) !== -1) continue;
+    var sheet = ss.getSheetByName(name);
+    if (sheet) {
+      ss.deleteSheet(sheet);
+      removed.push(name);
+    }
+  }
+  return removed;
 }
 
 function appendRecordToSheet(sheet, record) {
@@ -264,6 +290,105 @@ function appendRecordToSheet(sheet, record) {
     return '';
   });
   sheet.appendRow(row);
+}
+
+function getRecordValue(record, header) {
+  if (!record || typeof record !== 'object') return undefined;
+  var cleanHeader = header ? header.toString().trim().replace(/^\ufeff/, '') : '';
+  if (record[cleanHeader] !== undefined) return record[cleanHeader];
+  for (var k in record) {
+    if (k.replace(/^\ufeff/, '').trim().toLowerCase() === cleanHeader.toLowerCase()) {
+      return record[k];
+    }
+  }
+  return undefined;
+}
+
+function sheetToRecords(sheet) {
+  var values = sheet.getDataRange().getValues();
+  if (values.length <= 1) return [];
+  var headers = values[0].map(function (h) { return h ? h.toString().trim().replace(/^\ufeff/, '') : ''; });
+  var rows = [];
+  for (var r = 1; r < values.length; r++) {
+    var item = {};
+    for (var c = 0; c < headers.length; c++) {
+      if (headers[c]) item[headers[c]] = values[r][c];
+    }
+    rows.push(item);
+  }
+  return rows;
+}
+
+/** Создаёт или обновляет пользователя по Email, сохраняя существующие ID. */
+function handleUpsertUser(ss, recordData, emailFallback) {
+  var sheet = resolveSheet(ss, 'users');
+  var data = sheet.getDataRange().getValues();
+  var headers = data.length > 0
+    ? data[0].map(function (h) { return h ? h.toString().trim().replace(/^\ufeff/, '') : ''; })
+    : [];
+  var email = String(getRecordValue(recordData, 'Email') || emailFallback || '').trim().toLowerCase();
+  var emailIdx = -1;
+  for (var c = 0; c < headers.length; c++) {
+    if (headers[c].toLowerCase() === 'email') { emailIdx = c; break; }
+  }
+
+  if (email && emailIdx >= 0) {
+    for (var r = 1; r < data.length; r++) {
+      if (String(data[r][emailIdx] || '').trim().toLowerCase() === email) {
+        var existing = data[r];
+        var nextRow = headers.map(function (header, idx) {
+          var key = header.toLowerCase();
+          var incoming = getRecordValue(recordData, header);
+          if (key === 'id_пользователя' || key === 'персональный_id' || key === 'дата_регистрации') {
+            return existing[idx] || incoming || '';
+          }
+          return incoming !== undefined ? incoming : existing[idx];
+        });
+        sheet.getRange(r + 1, 1, 1, headers.length).setValues([nextRow]);
+        var updatedUser = {};
+        for (var i = 0; i < headers.length; i++) {
+          if (headers[i]) updatedUser[headers[i]] = nextRow[i];
+        }
+        return { updated: true, user: updatedUser };
+      }
+    }
+  }
+
+  appendRecordToSheet(sheet, recordData);
+  return { updated: false, user: recordData };
+}
+
+function handleDeleteReceipt(ss, receiptId) {
+  if (!receiptId) return jsonResponse({ success: false, error: 'RECEIPT_ID_REQUIRED' });
+  var receiptSheet = resolveSheet(ss, 'receipts');
+  var data = receiptSheet.getDataRange().getValues();
+  var deletedReceipts = 0;
+  var deletedItems = 0;
+  if (data.length > 1) {
+    var headers = data[0].map(function (h) { return h ? h.toString().trim().replace(/^\ufeff/, '') : ''; });
+    var idCol = headers.indexOf('ID');
+    if (idCol === -1) idCol = 0;
+    for (var r = data.length - 1; r >= 1; r--) {
+      if (String(data[r][idCol] || '') === String(receiptId)) {
+        receiptSheet.deleteRow(r + 1);
+        deletedReceipts++;
+      }
+    }
+  }
+  var itemSheet = resolveSheet(ss, 'receipt_items');
+  var itemData = itemSheet.getDataRange().getValues();
+  if (itemData.length > 1) {
+    var itemHeaders = itemData[0].map(function (h) { return h ? h.toString().trim().replace(/^\ufeff/, '') : ''; });
+    var receiptCol = itemHeaders.indexOf('ID_чека');
+    if (receiptCol === -1) receiptCol = 1;
+    for (var ri = itemData.length - 1; ri >= 1; ri--) {
+      if (String(itemData[ri][receiptCol] || '') === String(receiptId)) {
+        itemSheet.deleteRow(ri + 1);
+        deletedItems++;
+      }
+    }
+  }
+  return jsonResponse({ success: true, receiptId: receiptId, deletedReceipts: deletedReceipts, deletedItems: deletedItems });
 }
 
 /** Простой генератор идентификаторов (Apps Script не имеет crypto.randomUUID). */
@@ -289,6 +414,31 @@ function doGet(e) {
         geminiConfigured: Boolean(geminiKey && geminiKey.length > 5),
         geminiSource: geminiKey ? 'ScriptProperties' : 'None',
         timestamp: new Date().toISOString()
+      });
+    }
+
+    // 0.2. Безопасная очистка устаревших медицинских листов (GET ?action=cleanupLegacySheets)
+    if (action === 'cleanupLegacySheets') {
+      var removedLegacy = cleanupLegacySheets(ss);
+      return jsonResponse({
+        success: true,
+        removed: removedLegacy,
+        removedCount: removedLegacy.length,
+        activeSheets: ACTIVE_SHEET_NAMES
+      });
+    }
+
+    // 0.3. Полная выгрузка данных семьи для Cloud Pull (GET ?action=pullAll)
+    if (action === 'pullAll' || action === 'pullFamilyData') {
+      return jsonResponse({
+        success: true,
+        data: {
+          users: sheetToRecords(resolveSheet(ss, 'users')),
+          receipts: sheetToRecords(resolveSheet(ss, 'receipts')),
+          receipt_items: sheetToRecords(resolveSheet(ss, 'receipt_items')),
+          budgets: sheetToRecords(resolveSheet(ss, 'budgets')),
+          invites: sheetToRecords(resolveSheet(ss, 'invites'))
+        }
       });
     }
 
@@ -640,30 +790,54 @@ function handleSyncReceipt(ss, payload) {
     ? payload.items
     : (Array.isArray(receipt.items) ? receipt.items : []);
   var receiptId = receipt.id || makeId('rec');
-
-  var receiptSheet = resolveSheet(ss, 'receipts');
-  var data = receiptSheet.getDataRange().getValues();
-  if (data.length > 1) {
-    var headers = data[0].map(function (h) { return h ? h.toString().trim().replace(/^\ufeff/, '') : ''; });
-    var idCol = headers.indexOf('ID');
-    if (idCol === -1) idCol = 0;
-    for (var r = 1; r < data.length; r++) {
-      if ((data[r][idCol] || '').toString() === receiptId) {
-        return jsonResponse({ success: true, receiptId: receiptId, itemsCount: items.length, duplicate: true });
-      }
-    }
-  }
-
-  appendRecordToSheet(receiptSheet, {
+  var receiptRecord = {
     'ID': receiptId,
     'Дата': receipt.date || '',
     'Магазин': receipt.merchant || '',
     'Общая_сумма': receipt.total || 0,
     'Комментарий': receipt.comment || receipt.note || '',
     'Пользователь_ID': receipt.memberId || receipt.personalId || receipt.userId || payload.userId || ''
-  });
+  };
+
+  var receiptSheet = resolveSheet(ss, 'receipts');
+  var data = receiptSheet.getDataRange().getValues();
+  var updated = false;
+  if (data.length > 1) {
+    var headers = data[0].map(function (h) { return h ? h.toString().trim().replace(/^\ufeff/, '') : ''; });
+    var idCol = headers.indexOf('ID');
+    if (idCol === -1) idCol = 0;
+    for (var r = 1; r < data.length; r++) {
+      if ((data[r][idCol] || '').toString() === receiptId) {
+        var existing = data[r];
+        var nextRow = headers.map(function (header, idx) {
+          if (header.toLowerCase() === 'id') return receiptId;
+          var incoming = getRecordValue(receiptRecord, header);
+          return incoming !== undefined ? incoming : existing[idx];
+        });
+        receiptSheet.getRange(r + 1, 1, 1, headers.length).setValues([nextRow]);
+        updated = true;
+        break;
+      }
+    }
+  }
+  if (!updated) {
+    appendRecordToSheet(receiptSheet, receiptRecord);
+  }
 
   var itemSheet = resolveSheet(ss, 'receipt_items');
+  if (updated) {
+    var itemData = itemSheet.getDataRange().getValues();
+    if (itemData.length > 1) {
+      var itemHeaders = itemData[0].map(function (h) { return h ? h.toString().trim().replace(/^\ufeff/, '') : ''; });
+      var receiptCol = itemHeaders.indexOf('ID_чека');
+      if (receiptCol === -1) receiptCol = 1;
+      for (var ri = itemData.length - 1; ri >= 1; ri--) {
+        if ((itemData[ri][receiptCol] || '').toString() === receiptId) {
+          itemSheet.deleteRow(ri + 1);
+        }
+      }
+    }
+  }
   for (var i = 0; i < items.length; i++) {
     var it = items[i] || {};
     appendRecordToSheet(itemSheet, {
@@ -676,7 +850,7 @@ function handleSyncReceipt(ss, payload) {
     });
   }
 
-  return jsonResponse({ success: true, receiptId: receiptId, itemsCount: items.length });
+  return jsonResponse({ success: true, receiptId: receiptId, itemsCount: items.length, duplicate: updated, updated: updated });
 }
 
 /**
@@ -731,6 +905,17 @@ function doPost(e) {
     var payload = JSON.parse(e.postData.contents);
     var action = payload.action || 'sync';
 
+    // 0. БЕЗОПАСНАЯ ОЧИСТКА УСТАРЕВШИХ МЕДИЦИНСКИХ ЛИСТОВ
+    if (action === 'cleanupLegacySheets') {
+      var removedLegacyPost = cleanupLegacySheets(ss);
+      return jsonResponse({
+        success: true,
+        removed: removedLegacyPost,
+        removedCount: removedLegacyPost.length,
+        activeSheets: ACTIVE_SHEET_NAMES
+      });
+    }
+
     // 1. ОТПРАВКА 6-ЗНАЧНОГО КОДА НА EMAIL ЧЕРЕЗ MailApp
     if (action === 'sendVerificationCode' || action === 'sendPasswordResetCode' || action === 'sendPinResetCode') {
       var targetEmail = (payload.email || '').trim().toLowerCase();
@@ -747,17 +932,18 @@ function doPost(e) {
       return handleResetPassword(ss, resetEmail, newPass);
     }
 
-    // 3. ВЕРИФИКАЦИЯ КОДА И СОХРАНЕНИЕ ПОЛЬЗОВАТЕЛЯ
+    // 3. ВЕРИФИКАЦИЯ КОДА И СОХРАНЕНИЕ ПОЛЬЗОВАТЕЛЯ (upsert по Email, ID сохраняются)
     if (action === 'verifyAndRegister') {
       var recordData = payload.data || payload.profile || {};
-
-      var uSheet = resolveSheet(ss, 'users');
-      appendRecordToSheet(uSheet, recordData);
+      var savedUser = handleUpsertUser(ss, recordData, payload.email || '');
 
       return jsonResponse({
         success: true,
-        message: 'Пользователь успешно сохранён в базе данных',
-        user: recordData
+        message: savedUser.updated
+          ? 'Пользователь успешно обновлён в базе данных'
+          : 'Пользователь успешно сохранён в базе данных',
+        updated: savedUser.updated,
+        user: savedUser.user
       });
     }
 
@@ -782,6 +968,11 @@ function doPost(e) {
     // 6. СИНХРОНИЗАЦИЯ ПОЗИЦИОННОГО ЧЕКА (Расходы_Чеки + Позиции_Чека)
     if (action === 'syncReceipt') {
       return handleSyncReceipt(ss, payload);
+    }
+
+    // 6.5. УДАЛЕНИЕ ЧЕКА И ЕГО ПОЗИЦИЙ
+    if (action === 'deleteReceipt') {
+      return handleDeleteReceipt(ss, payload.receiptId || payload.id || '');
     }
 
     // 7. СОХРАНЕНИЕ МЕСЯЧНОГО БЮДЖЕТА (Месячные_Бюджеты)

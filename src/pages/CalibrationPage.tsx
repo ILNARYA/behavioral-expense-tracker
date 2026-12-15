@@ -12,6 +12,7 @@ import { buildCalibrationPlan, computeMonthStats } from '../utils/budgetEngine';
 import { formatMonthLabel, formatMonthShort, shiftMonth } from '../utils/months';
 import { getCategory, getCategoryIcon } from '../data/categories';
 import { formatCurrency, pluralize } from '../utils/formatters';
+import { expenseBelongsToMember } from '../utils/memberScope';
 import {
   statusBar, statusDot, statusLabel, statusSoftBg, statusText,
 } from '../utils/statusStyles';
@@ -540,11 +541,7 @@ const AntiRatingTab: React.FC = () => {
 
   const monthExpenses = expenses.filter((e) => e.date?.startsWith(month));
   const scoped = viewScope === 'personal' && activeMember
-    ? monthExpenses.filter(
-        (e) =>
-          e.memberId === activeMember.id ||
-          (!e.memberId && e.memberName?.toLowerCase() === activeMember.name.toLowerCase()),
-      )
+    ? monthExpenses.filter((e) => expenseBelongsToMember(e, activeMember))
     : monthExpenses;
 
   const impulseIds = new Set(categories.filter((c) => c.type === 'impulse').map((c) => c.id));
@@ -903,11 +900,7 @@ const CalibrationPage: React.FC = () => {
 
   const monthExpenses = expenses.filter((expense) => expense.date?.startsWith(compareMonth));
   const scopedExpenses = viewScope === 'personal' && activeMember
-    ? monthExpenses.filter(
-        (expense) =>
-          expense.memberId === activeMember.id ||
-          (!expense.memberId && expense.memberName?.toLowerCase() === activeMember.name.toLowerCase()),
-      )
+    ? monthExpenses.filter((expense) => expenseBelongsToMember(expense, activeMember))
     : monthExpenses;
   const stats = computeMonthStats(scopedExpenses, getBudget(compareMonth), categories, compareMonth);
   const plan = buildCalibrationPlan(getBudget(compareMonth), stats);

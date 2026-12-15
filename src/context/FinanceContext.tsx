@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState } from 'react';
+import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import type { FC, ReactNode } from 'react';
 import type {
   BudgetAdjustment, CalibrationPlan, Expense, ExpenseCategory, ExpenseSource, MonthlyBudget, MonthStats, ReceiptItem, WishlistItem,
@@ -8,6 +8,17 @@ import { createDemoFinanceData, createDemoWishlist } from '../data/demo';
 import {
   buildCalibrationPlan, computeMonthStats, createDefaultBudget, monthKey, nextMonth,
 } from '../utils/budgetEngine';
+import { useFamily } from './FamilyContext';
+import { appendUserToRemoteSheet } from '../config/api';
+import { normalizeRemoteUser } from '../utils/remoteUser';
+import {
+  deleteReceiptFromSheets,
+  fetchAllCloudData,
+  mapRemoteBudgets,
+  mapRemoteReceipts,
+  saveBudgetToSheets,
+  syncReceiptToSheets,
+} from '../utils/sheetsSync';
 
 function readJson<T>(key: string, fallback: T): T {
   try {
@@ -23,7 +34,52 @@ const EXPENSES_KEY = 'app-expenses-v2';
 const BUDGETS_KEY = 'app-monthly-budgets';
 const ADJUSTMENTS_KEY = 'app-budget-adjustments';
 const WISHLIST_KEY = 'app-wishlist-v1';
+const DIRTY_EXPENSES_KEY = 'app-sync-dirty-expenses';
+const DIRTY_BUDGETS_KEY = 'app-sync-dirty-budgets';
+const DELETED_EXPENSES_KEY = 'app-sync-deleted-expenses';
 const DEMO_ID_PREFIX = 'demo-';
+
+function readStringArray(key: string): string[] {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(key) || '[]');
+    return Array.isArray(parsed) ? parsed.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeStringArray(key: string, values: string[]): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(Array.from(new Set(values))));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function addToQueue(key: string, value: string): void {
+  writeStringArray(key, [...readStringArray(key), value]);
+}
+
+function removeFromQueue(key: string, value: string): void {
+  writeStringArray(key, readStringArray(key).filter((item) => item !== value));
+}
+
+export interface CloudSyncNotice {
+  kind: 'success' | 'error' | 'warning';
+  message: string;
+}
+
+export interface FinanceSyncResult {
+  success: boolean;
+  error?: string;
+  pushedReceipts: number;
+  pushedBudgets: number;
+  pushedProfile: boolean;
+  deletedReceipts: number;
+  loadedReceipts: number;
+  loadedItems: number;
+  loadedBudgets: number;
+}
 
 const localDateKey = (date: Date) =>
   `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
@@ -114,16 +170,43 @@ interface FinanceContextType {
   importBackup: (data: unknown) => { success: boolean; message: string };
   loadDemo: () => void;
   resetAll: () => void;
+  syncFinanceWithCloud: (options?: { push?: boolean }) => Promise<FinanceSyncResult>;
+  cloudSyncNotice: CloudSyncNotice | null;
+  clearCloudSyncNotice: () => void;
 }
 
 const FinanceContext = createContext<FinanceContextType | undefined>(undefined);
 
 export const FinanceProvider: FC<{ children: ReactNode }> = ({ children }) => {
+  const { appsScriptUrl, isDemoMode, userProfile, members } = useFamily();
   const [initial] = useState(() => initialFinanceState());
   const [expenses, setExpenses] = useState<Expense[]>(initial.expenses);
   const [budgets, setBudgets] = useState<Record<string, MonthlyBudget>>(initial.budgets);
   const [budgetAdjustments, setBudgetAdjustments] = useState<BudgetAdjustment[]>(initial.adjustments);
   const [wishlist, setWishlist] = useState<WishlistItem[]>(initial.wishlist);
+  const [cloudSyncNotice, setCloudSyncNotice] = useState<CloudSyncNotice | null>(null);
+  const noticeTimerRef = useRef<number | null>(null);
+
+  const showCloudNotice = (kind: CloudSyncNotice['kind'], message: string) => {
+    setCloudSyncNotice({ kind, message });
+    if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = window.setTimeout(
+      () => setCloudSyncNotice(null),
+      kind === 'error' ? 8000 : 4500,
+    );
+  };
+
+  const clearCloudSyncNotice = () => {
+    if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
+    setCloudSyncNotice(null);
+  };
+
+  useEffect(
+    () => () => {
+      if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
+    },
+    [],
+  );
 
   useEffect(() => {
     localStorage.setItem(EXPENSES_KEY, JSON.stringify(expenses));
@@ -146,6 +229,58 @@ export const FinanceProvider: FC<{ children: ReactNode }> = ({ children }) => {
   const getBudget = (month: string = currentMonthKey): MonthlyBudget =>
     budgets[month] ?? createDefaultBudget(month, EXPENSE_CATEGORIES);
 
+  const pushExpenseToCloud = async (expense: Expense): Promise<boolean> => {
+    if (isDemoMode) return false;
+    if (!appsScriptUrl) {
+      showCloudNotice(
+        'warning',
+        'Чек сохранён только на этом устройстве: URL Google Apps Script не подключён.',
+      );
+      return false;
+    }
+
+    const localMember = members.find(
+      (m) =>
+        m.id === expense.memberId ||
+        (m.personalId && expense.memberId && m.personalId.toLowerCase() === expense.memberId.toLowerCase()),
+    );
+    const cloudReceipt: Expense = {
+      ...expense,
+      memberId: localMember?.personalId || localMember?.id || expense.memberId,
+    };
+
+    try {
+      const res = await syncReceiptToSheets(cloudReceipt);
+      if (!res.success) {
+        const reason = res.error || 'Google Apps Script отклонил запись чека';
+        console.error('[Finance] Ошибка записи чека в Google Таблицу:', {
+          reason,
+          expenseId: expense.id,
+          merchant: expense.merchant,
+          itemsCount: expense.items.length,
+        });
+        showCloudNotice(
+          'error',
+          `Чек не записан в Google Таблицу: ${reason}. Он сохранён локально и будет отправлен кнопкой «Синхронизировать данные сейчас».`,
+        );
+        return false;
+      }
+      removeFromQueue(DIRTY_EXPENSES_KEY, expense.id);
+      if (!res.duplicate) {
+        showCloudNotice('success', `Чек «${expense.merchant}» записан в Google Таблицу.`);
+      }
+      return true;
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : 'сетевая ошибка';
+      console.error('[Finance] Исключение при записи чека в Google Таблицу:', err);
+      showCloudNotice(
+        'error',
+        `Чек не записан в Google Таблицу: ${reason}. Он сохранён локально и будет отправлен кнопкой «Синхронизировать данные сейчас».`,
+      );
+      return false;
+    }
+  };
+
   const addExpense = (input: NewExpenseInput): Expense => {
     const items: ReceiptItem[] = input.items.map((it) => ({
       ...it,
@@ -167,6 +302,9 @@ export const FinanceProvider: FC<{ children: ReactNode }> = ({ children }) => {
       items,
     };
     setExpenses((prev) => [expense, ...prev]);
+    addToQueue(DIRTY_EXPENSES_KEY, expense.id);
+    removeFromQueue(DELETED_EXPENSES_KEY, expense.id);
+    void pushExpenseToCloud(expense);
     return expense;
   };
 
@@ -181,10 +319,13 @@ export const FinanceProvider: FC<{ children: ReactNode }> = ({ children }) => {
         return next;
       }),
     );
+    addToQueue(DIRTY_EXPENSES_KEY, id);
   };
 
   const deleteExpense = (id: string) => {
     setExpenses((prev) => prev.filter((e) => e.id !== id));
+    removeFromQueue(DIRTY_EXPENSES_KEY, id);
+    addToQueue(DELETED_EXPENSES_KEY, id);
   };
 
   const getMonthExpenses = (month: string = currentMonthKey): Expense[] =>
@@ -193,6 +334,7 @@ export const FinanceProvider: FC<{ children: ReactNode }> = ({ children }) => {
   const saveBudget = (budget: MonthlyBudget) => {
     const updated: MonthlyBudget = { ...budget, updatedAt: new Date().toISOString() };
     setBudgets((prev) => ({ ...prev, [budget.month]: updated }));
+    addToQueue(DIRTY_BUDGETS_KEY, budget.month);
   };
 
   const getMonthStats = (month: string = currentMonthKey): MonthStats =>
@@ -334,6 +476,9 @@ export const FinanceProvider: FC<{ children: ReactNode }> = ({ children }) => {
     setBudgets(d.budgets as Record<string, MonthlyBudget>);
     setBudgetAdjustments(importedAdjustments);
     setWishlist(importedWishlist);
+    writeStringArray(DIRTY_EXPENSES_KEY, importedExpenses.map((e) => e.id));
+    writeStringArray(DIRTY_BUDGETS_KEY, Object.keys(d.budgets as Record<string, MonthlyBudget>));
+    writeStringArray(DELETED_EXPENSES_KEY, []);
     return {
       success: true,
       message: `Восстановлено: ${importedExpenses.length} чеков, ${Object.keys(d.budgets).length} бюджетов, ${importedAdjustments.length} корректировок, ${importedWishlist.length} хотелок.`,
@@ -357,7 +502,170 @@ export const FinanceProvider: FC<{ children: ReactNode }> = ({ children }) => {
     localStorage.removeItem(BUDGETS_KEY);
     localStorage.removeItem(ADJUSTMENTS_KEY);
     localStorage.removeItem(WISHLIST_KEY);
+    writeStringArray(DIRTY_EXPENSES_KEY, []);
+    writeStringArray(DIRTY_BUDGETS_KEY, []);
+    writeStringArray(DELETED_EXPENSES_KEY, []);
   };
+
+  const syncFinanceWithCloud = async (options: { push?: boolean } = {}): Promise<FinanceSyncResult> => {
+    const empty: FinanceSyncResult = {
+      success: false,
+      pushedReceipts: 0,
+      pushedBudgets: 0,
+      pushedProfile: false,
+      deletedReceipts: 0,
+      loadedReceipts: 0,
+      loadedItems: 0,
+      loadedBudgets: 0,
+    };
+    if (isDemoMode) return { ...empty, error: 'DEMO_MODE' };
+    if (!appsScriptUrl) return { ...empty, error: 'BACKEND_NOT_CONFIGURED' };
+
+    try {
+      let cloud = await fetchAllCloudData();
+      if (!cloud) throw new Error('Нет ответа от Google Apps Script');
+
+      let pushedReceipts = 0;
+      let pushedBudgets = 0;
+      let pushedProfile = false;
+      let deletedReceipts = 0;
+
+      if (options.push) {
+        const remoteReceiptIds = new Set(
+          cloud.receipts.map((row) => String(row['ID'] ?? row['ID_Чека'] ?? row.id ?? '')),
+        );
+        if (cloud.pullAllSupported) {
+          for (const receiptId of [...readStringArray(DELETED_EXPENSES_KEY)]) {
+            const res = await deleteReceiptFromSheets(receiptId);
+            if (res.success) {
+              deletedReceipts++;
+              removeFromQueue(DELETED_EXPENSES_KEY, receiptId);
+            }
+          }
+        }
+
+        const deletedSet = new Set(readStringArray(DELETED_EXPENSES_KEY));
+        const dirtyReceipts = new Set(readStringArray(DIRTY_EXPENSES_KEY));
+        for (const expense of expenses) {
+          if (deletedSet.has(expense.id)) continue;
+          if (!dirtyReceipts.has(expense.id) && remoteReceiptIds.has(expense.id)) continue;
+          const localMember = members.find(
+            (m) =>
+              m.id === expense.memberId ||
+              (m.personalId && expense.memberId && m.personalId.toLowerCase() === expense.memberId.toLowerCase()),
+          );
+          const cloudReceipt: Expense = {
+            ...expense,
+            memberId: localMember?.personalId || localMember?.id || expense.memberId,
+          };
+          const res = await syncReceiptToSheets(cloudReceipt);
+          if (res.success) {
+            pushedReceipts++;
+            removeFromQueue(DIRTY_EXPENSES_KEY, expense.id);
+          }
+        }
+
+        const remoteBudgetMonths = new Set(mapRemoteBudgets(cloud.budgets).map((b) => b.month));
+        const dirtyBudgets = new Set(readStringArray(DIRTY_BUDGETS_KEY));
+        for (const budget of Object.values(budgets)) {
+          if (!dirtyBudgets.has(budget.month) && remoteBudgetMonths.has(budget.month)) continue;
+          const budgetWithUser = {
+            ...budget,
+            userId: userProfile.personalId || userProfile.id,
+          } as MonthlyBudget & { userId: string };
+          const res = await saveBudgetToSheets(budgetWithUser);
+          if (res.success) {
+            pushedBudgets++;
+            removeFromQueue(DIRTY_BUDGETS_KEY, budget.month);
+          }
+        }
+
+        if (cloud.pullAllSupported && userProfile.email && userProfile.id && userProfile.personalId) {
+          pushedProfile = await appendUserToRemoteSheet({
+            id: userProfile.id,
+            personalId: userProfile.personalId,
+            firstName: userProfile.firstName,
+            lastName: userProfile.lastName,
+            middleName: userProfile.middleName,
+            email: userProfile.email,
+            familyRole: userProfile.familyRole,
+            familyName: userProfile.familyName,
+          });
+        }
+
+        const fresh = await fetchAllCloudData();
+        if (fresh) cloud = fresh;
+      }
+
+      const remoteUsers = cloud.users.map((row) => normalizeRemoteUser(row));
+      const resolveMember = (key?: string): { id: string; name: string } | undefined => {
+        if (!key) return undefined;
+        const localMember = members.find(
+          (m) => m.id === key || (m.personalId && m.personalId.toLowerCase() === key.toLowerCase()),
+        );
+        if (localMember) return { id: localMember.id, name: localMember.name };
+        const remoteUser = remoteUsers.find(
+          (u) => u.id === key || u.personalId === key || (u.email && u.email.toLowerCase() === key.toLowerCase()),
+        );
+        return remoteUser ? { id: key, name: remoteUser.name } : undefined;
+      };
+
+      const remoteExpenses = mapRemoteReceipts(cloud.receipts, cloud.items).map((expense) => {
+        const member = resolveMember(expense.memberId);
+        return {
+          ...expense,
+          memberId: member?.id || expense.memberId,
+          memberName: expense.memberName || member?.name || undefined,
+        };
+      });
+      const deletedSet = new Set(readStringArray(DELETED_EXPENSES_KEY));
+      const dirtyReceipts = new Set(readStringArray(DIRTY_EXPENSES_KEY));
+      setExpenses((prev) => {
+        const merged = new Map(prev.map((expense) => [expense.id, expense]));
+        for (const remote of remoteExpenses) {
+          if (deletedSet.has(remote.id)) continue;
+          if (dirtyReceipts.has(remote.id) && merged.has(remote.id)) continue;
+          merged.set(remote.id, remote);
+        }
+        return Array.from(merged.values());
+      });
+
+      const remoteBudgets = mapRemoteBudgets(cloud.budgets);
+      const dirtyBudgets = new Set(readStringArray(DIRTY_BUDGETS_KEY));
+      setBudgets((prev) => {
+        const next = { ...prev };
+        for (const remote of remoteBudgets) {
+          if (dirtyBudgets.has(remote.month)) continue;
+          next[remote.month] = remote;
+        }
+        return next;
+      });
+
+      return {
+        success: true,
+        pushedReceipts,
+        pushedBudgets,
+        pushedProfile,
+        deletedReceipts,
+        loadedReceipts: remoteExpenses.length,
+        loadedItems: remoteExpenses.reduce((sum, expense) => sum + expense.items.length, 0),
+        loadedBudgets: remoteBudgets.length,
+      };
+    } catch (err) {
+      return {
+        ...empty,
+        error: err instanceof Error ? err.message : 'SYNC_FAILED',
+      };
+    }
+  };
+
+  const membersSignature = members.map((m) => `${m.id}:${m.personalId || ''}`).join('|');
+  useEffect(() => {
+    if (!appsScriptUrl || isDemoMode || !userProfile.email) return;
+    void syncFinanceWithCloud({ push: false });
+    // Автоматический Cloud Pull чеков, позиций и бюджетов при входе и старте приложения.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [appsScriptUrl, isDemoMode, userProfile.email, membersSignature]);
 
   return (
     <FinanceContext.Provider
@@ -383,6 +691,9 @@ export const FinanceProvider: FC<{ children: ReactNode }> = ({ children }) => {
         importBackup,
         loadDemo,
         resetAll,
+        syncFinanceWithCloud,
+        cloudSyncNotice,
+        clearCloudSyncNotice,
       }}
     >
       {children}

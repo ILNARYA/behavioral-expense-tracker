@@ -8,7 +8,7 @@ import ChartPage from './pages/ChartPage';
 import SettingsPage from './pages/SettingsPage';
 import { ThemeProvider } from './context/ThemeContext';
 import { FamilyProvider, useFamily } from './context/FamilyContext';
-import { FinanceProvider } from './context/FinanceContext';
+import { FinanceProvider, useFinance } from './context/FinanceContext';
 import { PinLockModal } from './components/security/PinLockModal';
 import { PinSetupModal } from './components/security/PinSetupModal';
 import { AuthPage } from './pages/AuthPage';
@@ -28,6 +28,7 @@ const AUTO_LOCK_HIDDEN_MS = 45_000;
 
 const AppContent: React.FC = () => {
   const { isAuthenticated, showPinSetupModal, closePinSetup, isLocked, isPinSet, pinCode, lockApp } = useFamily();
+  const { cloudSyncNotice, clearCloudSyncNotice } = useFinance();
 
   React.useEffect(() => {
     if (!isAuthenticated || !isPinSet || !pinCode || isLocked) return;
@@ -106,6 +107,30 @@ const AppContent: React.FC = () => {
 
       {/* PIN Code Setup Modal */}
       <PinSetupModal isOpen={showPinSetupModal} onClose={closePinSetup} />
+
+      {/* Cloud sync status toast */}
+      {cloudSyncNotice && (
+        <div
+          role="status"
+          className={`fixed bottom-24 left-1/2 -translate-x-1/2 z-[160] w-[min(92vw,380px)] rounded-2xl px-3.5 py-3 text-[11px] font-bold shadow-2xl border flex items-start gap-2 ${
+            cloudSyncNotice.kind === 'success'
+              ? 'bg-emerald-600 text-white border-emerald-500'
+              : cloudSyncNotice.kind === 'warning'
+                ? 'bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-950 dark:text-amber-200 dark:border-amber-800'
+                : 'bg-rose-600 text-white border-rose-500'
+          }`}
+        >
+          <span className="flex-1 leading-snug">{cloudSyncNotice.message}</span>
+          <button
+            type="button"
+            onClick={clearCloudSyncNotice}
+            className="flex-shrink-0 opacity-80 hover:opacity-100"
+            aria-label="Закрыть уведомление"
+          >
+            ✕
+          </button>
+        </div>
+      )}
     </div>
   );
 };

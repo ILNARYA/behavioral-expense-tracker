@@ -12,13 +12,13 @@ import {
   fetchRemoteUsers,
   findUserByEmail,
   appendUserToRemoteSheet,
-  deleteRemoteUser,
   sendPasswordResetOtp,
   resetRemoteUserPassword,
   sendVerificationCodeOtp,
   testAppsScriptConnection
 } from '../config/api';
 import { verifyTOTPCode } from '../utils/totp';
+import { cacheUserLocally, normalizeRemoteUser } from '../utils/remoteUser';
 
 type FamilyRole = 'head' | 'spouse' | 'parent' | 'child';
 
@@ -29,50 +29,7 @@ const FAMILY_ROLE_OPTIONS: { value: FamilyRole; label: string }[] = [
   { value: 'child', label: 'Ребёнок' },
 ];
 
-/** Приводит запись из листа users к формату локального профиля. */
-const normalizeRemoteUser = (remote: any, fallbackEmail = '') => {
-  const firstName = String(remote?.['Имя'] ?? remote?.firstName ?? '').trim();
-  const lastName = String(remote?.['Фамилия'] ?? remote?.lastName ?? '').trim();
-  const middleName = String(remote?.['Отчество'] ?? remote?.middleName ?? '').trim();
-  const rawRole = String(remote?.['Роль_в_семье'] ?? remote?.familyRole ?? '').trim().toLowerCase();
-  const familyRole = ['head', 'spouse', 'parent', 'child'].includes(rawRole)
-    ? rawRole
-    : /супруг/.test(rawRole)
-      ? 'spouse'
-      : /реб[её]н/.test(rawRole)
-        ? 'child'
-        : /родствен|родител/.test(rawRole)
-          ? 'parent'
-          : 'head';
-  return {
-    ...remote,
-    id: remote?.['ID_Пользователя'] || remote?.id || `user_${Date.now()}`,
-    personalId: remote?.['Персональный_ID'] || remote?.personalId || '',
-    email: String(remote?.Email ?? remote?.email ?? fallbackEmail).trim().toLowerCase(),
-    name: `${firstName} ${lastName}`.trim() || remote?.name || 'Пользователь',
-    firstName: firstName || remote?.firstName || 'Пользователь',
-    lastName: lastName || remote?.lastName || '',
-    middleName: middleName || remote?.middleName || '',
-    familyRole,
-    familyName: remote?.['Семья'] || remote?.['Название_семьи'] || remote?.familyName || 'Моя семья',
-    password: remote?.['Пароль_хэш'] || remote?.['Пароль'] || remote?.password || '',
-    isDemo: false,
-  };
-};
 
-const cacheUserLocally = (user: any) => {
-  if (!user?.email) return;
-  try {
-    const existing = JSON.parse(localStorage.getItem('app-users-registry-db') || '[]');
-    const list = Array.isArray(existing) ? existing : [];
-    const email = String(user.email).toLowerCase();
-    const filtered = list.filter((u: any) => String(u.email || '').toLowerCase() !== email);
-    filtered.push(user);
-    localStorage.setItem('app-users-registry-db', JSON.stringify(filtered));
-  } catch (err) {
-    console.warn('Local user cache error:', err);
-  }
-};
 
 export const AuthPage: React.FC = () => {
   const navigate = useNavigate();
@@ -111,6 +68,7 @@ export const AuthPage: React.FC = () => {
   const [countdown, setCountdown] = useState<number>(0);
   const [isSendingCode, setIsSendingCode] = useState(false);
   const [duplicatePromptEmail, setDuplicatePromptEmail] = useState<string | null>(null);
+  const [existingResetEmail, setExistingResetEmail] = useState<string | null>(null);
 
   // Password Reset state ("Забыли пароль?")
   const [resetStep, setResetStep] = useState<'email' | 'verify'>('email');
@@ -413,19 +371,22 @@ export const AuthPage: React.FC = () => {
   ) => {
     const firstName = regFirstName.trim();
     const lastName = regLastName.trim();
+    // Если Email уже есть в базе — сохраняем существующие ID, чтобы не рвать историю чеков.
+    const existingRaw = await findUserByEmail(cleanEmail);
+    const existing = existingRaw ? normalizeRemoteUser(existingRaw, cleanEmail) : null;
     const newUserRecord = {
-      id: `user_${Date.now()}`,
-      personalId: `FAM-${Math.floor(1000 + Math.random() * 9000)}`,
+      id: existing?.id || `user_${Date.now()}`,
+      personalId: existing?.personalId || `FAM-${Math.floor(1000 + Math.random() * 9000)}`,
       email: cleanEmail,
       name: `${firstName} ${lastName}`.trim(),
       firstName,
       lastName,
       password: regPassword.trim() || (method === 'google' ? 'google_oauth_verified' : 'pass1234'),
-      familyRole: regFamilyRole,
-      familyName: 'Моя семья',
+      familyRole: existing?.familyRole || regFamilyRole,
+      familyName: existing?.familyName || 'Моя семья',
       isDemo: false,
-      registeredAt: new Date().toISOString(),
-      registeredMethod: method,
+      registeredAt: existing?.registeredAt || new Date().toISOString(),
+      registeredMethod: existing?.registeredMethod || method,
     };
 
     // 1. Локальное сохранение профиля выполняется всегда и не зависит от сети.
@@ -508,18 +469,27 @@ export const AuthPage: React.FC = () => {
     await dispatchOtpCode(cleanEmail);
   };
 
-  const dispatchOtpCode = async (cleanEmail: string) => {
+  const dispatchOtpCode = async (cleanEmail: string, allowExistingAccount = false) => {
     setIsSendingCode(true);
     setDuplicatePromptEmail(null);
     setCodeError(null);
 
     const generatedOtp = Math.floor(100000 + Math.random() * 900000).toString();
-    const result = await sendVerificationCodeOtp(cleanEmail, generatedOtp);
+    const useResetFlow = allowExistingAccount || existingResetEmail === cleanEmail;
+    const result = useResetFlow
+      ? await sendPasswordResetOtp(cleanEmail, generatedOtp)
+      : await sendVerificationCodeOtp(cleanEmail, generatedOtp);
 
     if (!result.success) {
       if (result.error === 'USER_ALREADY_EXISTS') {
         setIsSendingCode(false);
         setDuplicatePromptEmail(cleanEmail);
+        return;
+      }
+      if (useResetFlow && result.error !== 'BACKEND_NOT_CONFIGURED') {
+        setIsSendingCode(false);
+        setSuccessToast(`❌ Не удалось отправить код: ${result.message || result.error || 'ошибка сервера'}`);
+        setTimeout(() => setSuccessToast(null), 4500);
         return;
       }
       await completeLocalRegistration(cleanEmail, 'email_local');
@@ -540,9 +510,18 @@ export const AuthPage: React.FC = () => {
     setIsSendingCode(true);
 
     const generatedOtp = Math.floor(100000 + Math.random() * 900000).toString();
-    const result = await sendVerificationCodeOtp(cleanEmail, generatedOtp);
+    const useResetFlow = existingResetEmail === cleanEmail;
+    const result = useResetFlow
+      ? await sendPasswordResetOtp(cleanEmail, generatedOtp)
+      : await sendVerificationCodeOtp(cleanEmail, generatedOtp);
 
     if (!result.success) {
+      if (useResetFlow && result.error !== 'BACKEND_NOT_CONFIGURED') {
+        setIsSendingCode(false);
+        setSuccessToast(`❌ Не удалось отправить код: ${result.message || result.error || 'ошибка сервера'}`);
+        setTimeout(() => setSuccessToast(null), 4500);
+        return;
+      }
       await completeLocalRegistration(cleanEmail, 'email_local');
       return;
     }
@@ -1353,14 +1332,9 @@ export const AuthPage: React.FC = () => {
                     onClick={async () => {
                       const target = duplicatePromptEmail;
                       setDuplicatePromptEmail(null);
+                      setExistingResetEmail(target);
                       setIsSendingCode(true);
-                      await deleteRemoteUser(target);
-                      try {
-                        const local = JSON.parse(localStorage.getItem('app-users-registry-db') || '[]');
-                        const filtered = local.filter((u: any) => u.email?.toLowerCase() !== target);
-                        localStorage.setItem('app-users-registry-db', JSON.stringify(filtered));
-                      } catch {}
-                      await dispatchOtpCode(target);
+                      await dispatchOtpCode(target, true);
                     }}
                     className="flex-1 py-1.5 px-2.5 bg-amber-100 dark:bg-amber-900/60 hover:bg-amber-200 text-amber-900 dark:text-amber-200 rounded-xl text-xs font-bold transition-all border border-amber-300 dark:border-amber-700"
                   >

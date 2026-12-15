@@ -14,6 +14,7 @@ import { useFinance } from '../context/FinanceContext';
 import { computeMonthStats, safeToSpendPerDay, impulseAllowancePerDay, computeImpulseStreak, baseSharePercent } from '../utils/budgetEngine';
 import { formatMonthLabel, shiftMonth } from '../utils/months';
 import { formatCurrency, pluralize } from '../utils/formatters';
+import { expenseBelongsToMember } from '../utils/memberScope';
 import { getCategory, getCategoryIcon } from '../data/categories';
 import type { BudgetAdjustment, ReceiptItem } from '../types/finance';
 
@@ -52,11 +53,7 @@ const DashboardPage: React.FC = () => {
 
   const monthExpenses = getMonthExpenses(currentMonthKey);
   const scopedExpenses = viewScope === 'personal' && activeMember
-    ? monthExpenses.filter(
-        (e) =>
-          e.memberId === activeMember.id ||
-          (!e.memberId && e.memberName?.toLowerCase() === activeMember.name.toLowerCase()),
-      )
+    ? monthExpenses.filter((e) => expenseBelongsToMember(e, activeMember))
     : monthExpenses;
 
   const stats = computeMonthStats(scopedExpenses, getBudget(currentMonthKey), categories, currentMonthKey);

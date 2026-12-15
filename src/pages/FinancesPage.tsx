@@ -12,6 +12,7 @@ import { lastMonths, formatMonthLabel, formatMonthShort } from '../utils/months'
 import { getCategory, getCategoryIcon } from '../data/categories';
 import { formatCurrency, pluralize } from '../utils/formatters';
 import { statusBar, statusLabel, statusSoftBg } from '../utils/statusStyles';
+import { expenseBelongsToMember } from '../utils/memberScope';
 import { ReceiptScannerModal } from '../components/finances/ReceiptScannerModal';
 import { FamilySwitcherModal } from '../components/family/FamilySwitcherModal';
 
@@ -150,11 +151,7 @@ const FinancesPage: React.FC = () => {
   const monthOptions = lastMonths(3, currentMonthKey);
   const monthExpenses = getMonthExpenses(selectedMonth);
   const scopedExpenses = viewScope === 'personal' && activeMember
-    ? monthExpenses.filter(
-        (e) =>
-          e.memberId === activeMember.id ||
-          (!e.memberId && e.memberName?.toLowerCase() === activeMember.name.toLowerCase()),
-      )
+    ? monthExpenses.filter((e) => expenseBelongsToMember(e, activeMember))
     : monthExpenses;
 
   const stats = computeMonthStats(scopedExpenses, getBudget(selectedMonth), categories, selectedMonth);

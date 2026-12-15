@@ -20,6 +20,7 @@ import { AddChildModal } from '../components/family/AddChildModal';
 import { formatCurrency } from '../utils/formatters';
 import { formatMonthLabel } from '../utils/months';
 import { getCategory } from '../data/categories';
+import { expenseBelongsToMember } from '../utils/memberScope';
 import { DEFAULT_APPS_SCRIPT_URL } from '../config/api';
 
 interface Connection {
@@ -67,7 +68,7 @@ const SettingsPage: React.FC = () => {
     viewScope,
     setViewScope,
   } = useFamily();
-  const { loadDemo, expenses, budgets, currentMonthKey, exportBackup, importBackup } = useFinance();
+  const { loadDemo, expenses, budgets, currentMonthKey, exportBackup, importBackup, syncFinanceWithCloud } = useFinance();
 
   const [scriptUrlInput, setScriptUrlInput] = useState(appsScriptUrl);
   const [sheetUrlInput, setSheetUrlInput] = useState(googleSheetUrl);
@@ -251,13 +252,9 @@ const SettingsPage: React.FC = () => {
 
   const monthExpenses = expenses.filter((expense) => expense.date?.startsWith(currentMonthKey));
   const monthSpent = monthExpenses.reduce((sum, expense) => sum + expense.total, 0);
-  const spentForMember = (memberId: string, memberName: string) =>
+  const spentForMember = (member: { id: string; personalId?: string; name: string; lastName?: string }) =>
     monthExpenses
-      .filter(
-        (expense) =>
-          expense.memberId === memberId ||
-          (!expense.memberId && expense.memberName?.toLowerCase() === memberName.toLowerCase()),
-      )
+      .filter((expense) => expenseBelongsToMember(expense, member))
       .reduce((sum, expense) => sum + expense.total, 0);
   const ownerMember = members.find(
     (member) =>
@@ -265,7 +262,7 @@ const SettingsPage: React.FC = () => {
       member.id === userProfile.id ||
       member.name === userProfile.firstName,
   ) || activeMember;
-  const ownerMonthSpent = spentForMember(ownerMember.id, ownerMember.name);
+  const ownerMonthSpent = spentForMember(ownerMember);
   const ownerShare = monthSpent > 0 ? Math.round((ownerMonthSpent / monthSpent) * 100) : 0;
 
   const toggleConnection = (id: string) => {
@@ -277,14 +274,43 @@ const SettingsPage: React.FC = () => {
   const handleSyncNow = async () => {
     setSyncing(true);
     setSyncSuccess(false);
-    await syncWithGoogleSheets();
+    const [familyOk, financeResult] = await Promise.all([
+      syncWithGoogleSheets(),
+      syncFinanceWithCloud({ push: false }),
+    ]);
     setSyncing(false);
-    setSyncSuccess(true);
-    setMessage(`Данные синхронизированы с Google Таблицей «${googleAccount.sheetName}»!`);
+    if (financeResult.success) {
+      setSyncSuccess(true);
+      setMessage(
+        `Связь установлена. Загружено ${financeResult.loadedReceipts} чеков, ${financeResult.loadedItems} позиций, ${financeResult.loadedBudgets} бюджетов.`,
+      );
+    } else {
+      setMessage(`Не удалось загрузить данные: ${financeResult.error || 'ошибка связи'}${familyOk ? '' : ' (проверьте URL Apps Script)'}`);
+    }
     setTimeout(() => {
       setSyncSuccess(false);
       setMessage(null);
-    }, 3500);
+    }, 5000);
+  };
+
+  const handleFullSync = async () => {
+    setSyncing(true);
+    setSyncSuccess(false);
+    await syncWithGoogleSheets();
+    const result = await syncFinanceWithCloud({ push: true });
+    setSyncing(false);
+    if (result.success) {
+      setSyncSuccess(true);
+      setMessage(
+        `Синхронизация завершена. Отправлено ${result.pushedReceipts} чеков и ${result.pushedBudgets} бюджетов; загружено ${result.loadedReceipts} чеков, ${result.loadedItems} позиций, ${result.loadedBudgets} бюджетов.`,
+      );
+    } else {
+      setMessage(`Не удалось синхронизировать данные: ${result.error || 'ошибка связи'}`);
+    }
+    setTimeout(() => {
+      setSyncSuccess(false);
+      setMessage(null);
+    }, 6000);
   };
 
   const handleExcelExport = () => {
@@ -507,7 +533,7 @@ const SettingsPage: React.FC = () => {
                 <div className="flex items-center gap-1.5 flex-shrink-0 ml-2">
                   <div className="text-right">
                     <span className="text-xs font-black text-gray-900 dark:text-white block whitespace-nowrap">
-                      {privacyMode ? '•••• ₽' : formatCurrency(spentForMember(m.id, m.name))}
+                      {privacyMode ? '•••• ₽' : formatCurrency(spentForMember(m))}
                     </span>
                     <span className="text-[9px] font-medium text-gray-400">за месяц</span>
                   </div>
@@ -920,7 +946,7 @@ const SettingsPage: React.FC = () => {
               )}
             </div>
 
-            <div className="flex items-center justify-between pt-0.5">
+            <div className="flex items-center justify-between gap-2 pt-0.5">
               <span className="text-[10px] text-gray-400">
                 Защищённое SSL-соединение
               </span>
@@ -933,6 +959,16 @@ const SettingsPage: React.FC = () => {
                 <span>{syncing ? 'Проверка...' : 'Проверить связь'}</span>
               </button>
             </div>
+
+            <button
+              type="button"
+              onClick={handleFullSync}
+              disabled={syncing || !appsScriptUrl}
+              className="w-full py-2.5 bg-purple-700 hover:bg-purple-800 disabled:opacity-50 text-white rounded-xl text-[11px] font-bold shadow-md transition-all flex items-center justify-center gap-1.5 active:scale-95"
+            >
+              <RefreshCw size={13} className={syncing ? 'animate-spin' : ''} />
+              <span>{syncing ? 'Синхронизация...' : 'Синхронизировать данные сейчас'}</span>
+            </button>
 
             {/* Collapsible Advanced Engineering Gateway Settings (Write-Only Secret) */}
             <div className="pt-2 border-t border-gray-100 dark:border-gray-800">

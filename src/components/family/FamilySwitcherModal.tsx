@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { useFamily } from '../../context/FamilyContext';
 import { useFinance } from '../../context/FinanceContext';
+import { expenseBelongsToMember } from '../../utils/memberScope';
 import type { FamilyMember } from '../../types';
 import { InviteMemberModal } from './InviteMemberModal';
 import { AddChildModal } from './AddChildModal';
@@ -44,13 +45,9 @@ export const FamilySwitcherModal: React.FC<Props> = ({ isOpen, onClose }) => {
   const monthExpenses = expenses.filter((expense) => expense.date?.startsWith(currentMonthKey));
   const monthSpent = monthExpenses.reduce((sum, expense) => sum + expense.total, 0);
   const monthLimit = getBudget(currentMonthKey).totalLimit;
-  const spentForMember = (memberId: string, memberName: string) =>
+  const spentForMember = (member: { id: string; personalId?: string; name: string; lastName?: string }) =>
     monthExpenses
-      .filter(
-        (expense) =>
-          expense.memberId === memberId ||
-          (!expense.memberId && expense.memberName?.toLowerCase() === memberName.toLowerCase()),
-      )
+      .filter((expense) => expenseBelongsToMember(expense, member))
       .reduce((sum, expense) => sum + expense.total, 0);
   const money = (amount: number) => (privacyMode ? '•••• ₽' : formatCurrency(amount));
   const pendingInvites = invites.filter((inv) => inv.status === 'pending');
@@ -190,7 +187,7 @@ export const FamilySwitcherModal: React.FC<Props> = ({ isOpen, onClose }) => {
             {members.map((member) => {
               const isCurrent = member.id === activeMemberId;
               const isEditing = editingRoleId === member.id;
-              const memberSpent = spentForMember(member.id, member.name);
+              const memberSpent = spentForMember(member);
               const memberShare = monthSpent > 0 ? Math.round((memberSpent / monthSpent) * 100) : 0;
 
               return (

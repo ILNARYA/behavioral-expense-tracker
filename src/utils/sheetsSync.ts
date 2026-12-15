@@ -7,15 +7,31 @@ export interface SyncResult {
   success: boolean;
   error?: string;
   duplicate?: boolean;
+  updated?: boolean;
   receiptId?: string;
   itemsCount?: number;
+  deletedReceipts?: number;
+  deletedItems?: number;
   month?: string;
   count?: number;
 }
 
+export type SheetRow = Record<string, unknown>;
+
+export interface RemoteCloudData {
+  users: SheetRow[];
+  receipts: SheetRow[];
+  items: SheetRow[];
+  budgets: SheetRow[];
+  /** true, если развёртывание поддерживает новый action=pullAll и связанные операции. */
+  pullAllSupported: boolean;
+}
+
 async function postAction(action: string, payload: Record<string, unknown>): Promise<SyncResult> {
+  const url = getAppsScriptUrl();
+  if (!url) return { success: false, error: 'BACKEND_NOT_CONFIGURED' };
   try {
-    const res = await fetch(getAppsScriptUrl(), {
+    const res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
       body: JSON.stringify({ action, ...payload }),
@@ -33,6 +49,11 @@ export function syncReceiptToSheets(receipt: Expense): Promise<SyncResult> {
   return postAction('syncReceipt', { receipt });
 }
 
+/** Удаление чека и его позиций из таблицы. */
+export function deleteReceiptFromSheets(receiptId: string): Promise<SyncResult> {
+  return postAction('deleteReceipt', { receiptId });
+}
+
 /** Сохранение одного месячного бюджета во вкладку «Месячные_Бюджеты». */
 export function saveBudgetToSheets(budget: MonthlyBudget): Promise<SyncResult> {
   return postAction('saveBudget', { budget });
@@ -43,76 +64,164 @@ export function syncBudgetsToSheets(budgets: MonthlyBudget[]): Promise<SyncResul
   return postAction('saveBudgets', { budgets });
 }
 
-/** Чтение любой вкладки через GET ?table=... */
-export async function fetchSheetRows<T = Record<string, unknown>>(table: string): Promise<T[]> {
+const asRows = (value: unknown): SheetRow[] =>
+  Array.isArray(value) ? (value.filter((v) => v && typeof v === 'object') as SheetRow[]) : [];
+
+async function fetchSheetRowsRaw(table: string): Promise<SheetRow[] | null> {
+  const url = getAppsScriptUrl();
+  if (!url) return null;
   try {
-    const res = await fetch(`${getAppsScriptUrl()}?table=${encodeURIComponent(table)}`);
+    const res = await fetch(`${url}?table=${encodeURIComponent(table)}`);
+    if (!res.ok) return null;
     const data = await res.json();
-    if (data && data.success && Array.isArray(data.data)) return data.data as T[];
+    if (data && data.success && Array.isArray(data.data)) return asRows(data.data);
   } catch (e) {
     console.warn('fetchSheetRows error:', e);
   }
-  return [];
+  return null;
+}
+
+/** Чтение любой вкладки через GET ?table=... */
+export async function fetchSheetRows<T = SheetRow>(table: string): Promise<T[]> {
+  const rows = await fetchSheetRowsRaw(table);
+  return (rows ?? []) as unknown as T[];
+}
+
+/**
+ * Полная выгрузка из таблицы одним запросом (?action=pullAll).
+ * Для старых развёртываний используется fallback на отдельные ?table=...
+ */
+export async function fetchAllCloudData(): Promise<RemoteCloudData | null> {
+  const url = getAppsScriptUrl();
+  if (!url) return null;
+
+  try {
+    const res = await fetch(`${url}?action=pullAll`);
+    if (res.ok) {
+      const json = await res.json();
+      const data = json?.data;
+      if (json?.success && data && typeof data === 'object' && !Array.isArray(data)) {
+        return {
+          users: asRows(data.users),
+          receipts: asRows(data.receipts),
+          items: asRows(data.receipt_items),
+          budgets: asRows(data.budgets),
+          pullAllSupported: true,
+        };
+      }
+    }
+  } catch (e) {
+    console.warn('fetchAllCloudData pullAll error:', e);
+  }
+
+  const [users, receipts, items, budgets] = await Promise.all([
+    fetchSheetRowsRaw('users'),
+    fetchSheetRowsRaw('receipts'),
+    fetchSheetRowsRaw('receipt_items'),
+    fetchSheetRowsRaw('budgets'),
+  ]);
+  if (!users && !receipts && !items && !budgets) return null;
+  return {
+    users: users ?? [],
+    receipts: receipts ?? [],
+    items: items ?? [],
+    budgets: budgets ?? [],
+    pullAllSupported: false,
+  };
+}
+
+const pick = (row: SheetRow, keys: string[]): unknown => {
+  for (const key of keys) {
+    if (row[key] !== undefined && row[key] !== null && row[key] !== '') return row[key];
+  }
+  return undefined;
+};
+
+/** Собирает Expense из строк листов «Расходы_Чеки» и «Позиции_Чека». */
+export function mapRemoteReceipts(receipts: SheetRow[], items: SheetRow[]): Expense[] {
+  const itemsByReceipt: Record<string, ReceiptItem[]> = {};
+  for (const row of items) {
+    const receiptId = String(pick(row, ['ID_чека', 'ID_Чека', 'receiptId']) ?? '');
+    if (!receiptId) continue;
+    const item: ReceiptItem = {
+      id: String(pick(row, ['ID_позиции', 'ID_Позиции', 'id']) ?? crypto.randomUUID()),
+      name: String(pick(row, ['Название', 'Название_товара', 'name']) ?? ''),
+      price: Number(pick(row, ['Цена', 'price']) ?? 0),
+      qty: Number(pick(row, ['Количество', 'quantity']) ?? 1) || 1,
+      categoryId: String(pick(row, ['Категория', 'Категория_ID', 'categoryId']) ?? 'other'),
+    };
+    (itemsByReceipt[receiptId] ??= []).push(item);
+  }
+
+  return receipts
+    .map((row) => {
+      const id = String(pick(row, ['ID', 'ID_Чека', 'id']) ?? '');
+      const sourceRaw = pick(row, ['Источник', 'source']);
+      return {
+        id,
+        merchant: String(pick(row, ['Магазин', 'merchant']) ?? ''),
+        date: String(pick(row, ['Дата', 'date']) ?? ''),
+        total: Number(pick(row, ['Общая_сумма', 'Сумма_итого', 'total']) ?? 0),
+        fiscalNumber: pick(row, ['Номер_чека_OCR', 'fiscalNumber'])
+          ? String(pick(row, ['Номер_чека_OCR', 'fiscalNumber']))
+          : undefined,
+        imageRef: pick(row, ['Фото_ref', 'imageRef'])
+          ? String(pick(row, ['Фото_ref', 'imageRef']))
+          : undefined,
+        source: (sourceRaw === 'vision' ? 'vision' : 'manual') as ExpenseSource,
+        memberId: pick(row, ['Пользователь_ID', 'Персональный_ID', 'memberId'])
+          ? String(pick(row, ['Пользователь_ID', 'Персональный_ID', 'memberId']))
+          : undefined,
+        memberName: pick(row, ['Член_семьи', 'memberName'])
+          ? String(pick(row, ['Член_семьи', 'memberName']))
+          : undefined,
+        items: itemsByReceipt[id] ?? [],
+      };
+    })
+    .filter((expense) => expense.id);
 }
 
 /** Чтение чеков + позиций и сборка обратно в объекты Expense. */
 export async function fetchRemoteReceipts(): Promise<Expense[]> {
   const [receipts, items] = await Promise.all([
-    fetchSheetRows<Record<string, unknown>>('receipts'),
-    fetchSheetRows<Record<string, unknown>>('receipt_items'),
+    fetchSheetRows('receipts'),
+    fetchSheetRows('receipt_items'),
   ]);
+  return mapRemoteReceipts(receipts, items);
+}
 
-  const itemsByReceipt: Record<string, ReceiptItem[]> = {};
-  for (const row of items) {
-    const receiptId = String(row['ID_чека'] ?? row['ID_Чека'] ?? '');
-    const item: ReceiptItem = {
-      id: String(row['ID_позиции'] ?? row['ID_Позиции'] ?? crypto.randomUUID()),
-      name: String(row['Название'] ?? row['Название_товара'] ?? ''),
-      price: Number(row['Цена'] ?? 0),
-      qty: Number(row['Количество'] ?? 1),
-      categoryId: String(row['Категория'] ?? row['Категория_ID'] ?? 'other'),
-    };
-    (itemsByReceipt[receiptId] ??= []).push(item);
-  }
-
-  return receipts.map((row) => {
-    const id = String(row['ID'] ?? row['ID_Чека'] ?? '');
-    return {
-      id,
-      merchant: String(row['Магазин'] ?? ''),
-      date: String(row['Дата'] ?? ''),
-      total: Number(row['Общая_сумма'] ?? row['Сумма_итого'] ?? 0),
-      fiscalNumber: row['Номер_чека_OCR'] ? String(row['Номер_чека_OCR']) : undefined,
-      imageRef: row['Фото_ref'] ? String(row['Фото_ref']) : undefined,
-      source: (row['Источник'] === 'vision' ? 'vision' : 'manual') as ExpenseSource,
-      memberId: row['Пользователь_ID'] ? String(row['Пользователь_ID']) : (row['Персональный_ID'] ? String(row['Персональный_ID']) : undefined),
-      memberName: row['Член_семьи'] ? String(row['Член_семьи']) : undefined,
-      items: itemsByReceipt[id] ?? [],
-    };
-  });
+/** Собирает месячные бюджеты из строк вкладки «Месячные_Бюджеты». */
+export function mapRemoteBudgets(rows: SheetRow[]): MonthlyBudget[] {
+  return rows
+    .map((row) => {
+      const month = String(pick(row, ['Месяц', 'month']) ?? '');
+      let categoryLimits: CategoryBudget[] = [];
+      try {
+        const parsed = JSON.parse(String(pick(row, ['Лимиты_категорий_JSON', 'Лимиты_по_категориям']) ?? '[]'));
+        if (Array.isArray(parsed)) categoryLimits = parsed;
+      } catch {
+        // ignore
+      }
+      return {
+        id: month,
+        month,
+        totalLimit: Number(pick(row, ['Общий_лимит', 'totalLimit']) ?? 0),
+        categoryLimits,
+        calibratedFrom: pick(row, ['Калибровано_из', 'calibratedFrom'])
+          ? String(pick(row, ['Калибровано_из', 'calibratedFrom']))
+          : undefined,
+        calibrationNote: pick(row, ['Заметка', 'calibrationNote'])
+          ? String(pick(row, ['Заметка', 'calibrationNote']))
+          : undefined,
+        createdAt: '',
+        updatedAt: pick(row, ['Обновлено', 'updatedAt']) ? String(pick(row, ['Обновлено', 'updatedAt'])) : '',
+      };
+    })
+    .filter((budget) => budget.month);
 }
 
 /** Чтение месячных бюджетов из вкладки «Месячные_Бюджеты». */
 export async function fetchRemoteBudgets(): Promise<MonthlyBudget[]> {
-  const rows = await fetchSheetRows<Record<string, unknown>>('budgets');
-  return rows.map((row) => {
-    const month = String(row['Месяц'] ?? '');
-    let categoryLimits: CategoryBudget[] = [];
-    try {
-      const parsed = JSON.parse(String(row['Лимиты_категорий_JSON'] ?? row['Лимиты_по_категориям'] ?? '[]'));
-      if (Array.isArray(parsed)) categoryLimits = parsed;
-    } catch {
-      // ignore
-    }
-    return {
-      id: month,
-      month,
-      totalLimit: Number(row['Общий_лимит'] ?? 0),
-      categoryLimits,
-      calibratedFrom: row['Калибровано_из'] ? String(row['Калибровано_из']) : undefined,
-      calibrationNote: row['Заметка'] ? String(row['Заметка']) : undefined,
-      createdAt: '',
-      updatedAt: row['Обновлено'] ? String(row['Обновлено']) : '',
-    };
-  });
+  const rows = await fetchSheetRows('budgets');
+  return mapRemoteBudgets(rows);
 }
