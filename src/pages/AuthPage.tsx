@@ -34,7 +34,7 @@ const FAMILY_ROLE_OPTIONS: { value: FamilyRole; label: string }[] = [
 
 export const AuthPage: React.FC = () => {
   const navigate = useNavigate();
-  const { login, register, loadDemoData, totpSecret, appsScriptUrl, setAppsScriptUrl } = useFamily();
+  const { login, register, loadDemoData, totpSecret, setTotpSecret, setTwoFactorEnabled, appsScriptUrl, setAppsScriptUrl } = useFamily();
   const { isDark, toggleTheme } = useTheme();
 
   const [mode, setMode] = useState<'welcome' | 'login' | 'register' | 'forgot_password'>('welcome');
@@ -52,6 +52,10 @@ export const AuthPage: React.FC = () => {
   const [twoFactorError, setTwoFactorError] = useState<string | null>(null);
   const [twoFactorVerifying, setTwoFactorVerifying] = useState(false);
   const [pending2FaLogin, setPending2FaLogin] = useState<any>(null);
+  const [twoFactorReset, setTwoFactorReset] = useState(false);
+  const [twoFactorResetCode, setTwoFactorResetCode] = useState('');
+  const [twoFactorEmailCode, setTwoFactorEmailCode] = useState('');
+  const [twoFactorResetError, setTwoFactorResetError] = useState<string | null>(null);
 
   // Register form state
   const [isGooglePreAuth, setIsGooglePreAuth] = useState(false);
@@ -293,6 +297,54 @@ export const AuthPage: React.FC = () => {
       }, 450);
     } else {
       setTwoFactorError('Неверный код 2FA. Проверьте актуальный код в приложении Authenticator.');
+    }
+  };
+
+  const handleReset2faViaEmail = async () => {
+    if (!pending2FaLogin?.cleanLogin) return;
+    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    setTwoFactorResetCode(otp);
+    setTwoFactorResetError(null);
+    try {
+      const res = await sendPasswordResetOtp(pending2FaLogin.cleanLogin, otp);
+      if (!res.success) {
+        setTwoFactorResetError(res.message || res.error || 'Не удалось отправить код');
+        return;
+      }
+      setTwoFactorReset(true);
+      setSuccessToast(`📧 Код сброса 2FA отправлен на ${pending2FaLogin.cleanLogin}`);
+      setTimeout(() => setSuccessToast(null), 4000);
+    } catch (err) {
+      console.warn('send 2FA reset code error:', err);
+      setTwoFactorResetError('Ошибка отправки кода. Проверьте подключение.');
+    }
+  };
+
+  const handleConfirm2faReset = () => {
+    if (twoFactorEmailCode.trim().length !== 6) {
+      setTwoFactorResetError('Введите 6-значный код из письма.');
+      return;
+    }
+    if (twoFactorEmailCode.trim() !== twoFactorResetCode) {
+      setTwoFactorResetError('Неверный код из письма.');
+      return;
+    }
+    const user = pending2FaLogin?.matchedUser;
+    setTwoFactorEnabled(false);
+    setTotpSecret('');
+    setShowTwoFactorModal(false);
+    setTwoFactorReset(false);
+    setTwoFactorEmailCode('');
+    if (user) {
+      login({
+        email: pending2FaLogin.cleanLogin,
+        password: pending2FaLogin.loginPassword,
+        userData: user,
+      });
+      setSuccessToast('✅ 2FA сброшен. Выполнен вход в кабинет.');
+      setTimeout(() => {
+        navigate('/');
+      }, 450);
     }
   };
 
@@ -1506,59 +1558,110 @@ export const AuthPage: React.FC = () => {
               </button>
             </div>
 
-            <p className="text-[11px] text-gray-600 dark:text-gray-300 mt-3 mb-3 leading-relaxed">
-              На вашем аккаунте активна двухфакторная защита. Введите 6-значный одноразовый код из приложения Authenticator:
-            </p>
-
-            <form onSubmit={handleVerify2FaLogin} className="space-y-3">
-              <input
-                type="text"
-                inputMode="numeric"
-                maxLength={6}
-                pattern="[0-9]{6}"
-                placeholder="000 000"
-                value={twoFactorCode}
-                onChange={(e) => setTwoFactorCode(e.target.value.replace(/\D/g, ''))}
-                autoFocus
-                className={`w-full py-3 px-3 text-center text-2xl font-mono tracking-widest rounded-2xl border bg-gray-50 dark:bg-[#1a202c] text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-purple-500 ${
-                  twoFactorError ? 'border-rose-500 text-rose-500' : 'border-gray-200 dark:border-gray-700'
-                }`}
-                required
-              />
-
-              {twoFactorError && (
-                <p className="text-[10px] text-rose-500 font-bold text-center leading-tight">
-                  {twoFactorError}
+            {twoFactorReset ? (
+              <div className="mt-3 space-y-3">
+                <p className="text-[11px] text-gray-600 dark:text-gray-300 leading-relaxed">
+                  Мы отправили 6-значный код на <span className="font-bold">{pending2FaLogin?.cleanLogin}</span>.
+                  Введите его, чтобы отключить 2FA и войти в кабинет.
                 </p>
-              )}
-
-              <div className="flex gap-2 pt-1">
-                <button
-                  type="submit"
-                  disabled={twoFactorCode.length !== 6 || twoFactorVerifying}
-                  className="flex-1 py-2.5 bg-purple-700 hover:bg-purple-800 disabled:opacity-50 text-white rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 shadow-md"
-                >
-                  {twoFactorVerifying ? (
-                    <>
-                      <Loader2 size={13} className="animate-spin" />
-                      <span>Проверка...</span>
-                    </>
-                  ) : (
-                    <>
-                      <KeyRound size={13} />
-                      <span>Подтвердить вход</span>
-                    </>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowTwoFactorModal(false)}
-                  className="px-3 py-2.5 rounded-xl border border-gray-200 dark:border-gray-700 text-xs text-gray-500 hover:text-gray-900"
-                >
-                  Отмена
-                </button>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  placeholder="000 000"
+                  value={twoFactorEmailCode}
+                  onChange={(e) => setTwoFactorEmailCode(e.target.value.replace(/\D/g, ''))}
+                  autoFocus
+                  className="w-full py-3 px-3 text-center text-2xl font-mono tracking-widest rounded-2xl border bg-gray-50 dark:bg-[#1a202c] text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-purple-500 border-gray-200 dark:border-gray-700"
+                />
+                {twoFactorResetError && (
+                  <p className="text-[10px] text-rose-500 font-bold text-center leading-tight">{twoFactorResetError}</p>
+                )}
+                <div className="flex gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={handleConfirm2faReset}
+                    className="flex-1 py-2.5 bg-purple-700 hover:bg-purple-800 text-white rounded-xl text-xs font-bold transition-all"
+                  >
+                    Подтвердить сброс и войти
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTwoFactorReset(false);
+                      setTwoFactorResetError(null);
+                    }}
+                    className="px-3 py-2.5 rounded-xl border border-gray-200 dark:border-gray-700 text-xs text-gray-500 hover:text-gray-900"
+                  >
+                    Назад
+                  </button>
+                </div>
               </div>
-            </form>
+            ) : (
+              <>
+                <p className="text-[11px] text-gray-600 dark:text-gray-300 mt-3 mb-3 leading-relaxed">
+                  На вашем аккаунте активна двухфакторная защита. Введите 6-значный одноразовый код из приложения Authenticator:
+                </p>
+
+                <form onSubmit={handleVerify2FaLogin} className="space-y-3">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    pattern="[0-9]{6}"
+                    placeholder="000 000"
+                    value={twoFactorCode}
+                    onChange={(e) => setTwoFactorCode(e.target.value.replace(/\D/g, ''))}
+                    autoFocus
+                    className={`w-full py-3 px-3 text-center text-2xl font-mono tracking-widest rounded-2xl border bg-gray-50 dark:bg-[#1a202c] text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-purple-500 ${
+                      twoFactorError ? 'border-rose-500 text-rose-500' : 'border-gray-200 dark:border-gray-700'
+                    }`}
+                    required
+                  />
+
+                  {twoFactorError && (
+                    <p className="text-[10px] text-rose-500 font-bold text-center leading-tight">
+                      {twoFactorError}
+                    </p>
+                  )}
+
+                  <div className="flex gap-2 pt-1">
+                    <button
+                      type="submit"
+                      disabled={twoFactorCode.length !== 6 || twoFactorVerifying}
+                      className="flex-1 py-2.5 bg-purple-700 hover:bg-purple-800 disabled:opacity-50 text-white rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 shadow-md"
+                    >
+                      {twoFactorVerifying ? (
+                        <>
+                          <Loader2 size={13} className="animate-spin" />
+                          <span>Проверка...</span>
+                        </>
+                      ) : (
+                        <>
+                          <KeyRound size={13} />
+                          <span>Подтвердить вход</span>
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowTwoFactorModal(false)}
+                      className="px-3 py-2.5 rounded-xl border border-gray-200 dark:border-gray-700 text-xs text-gray-500 hover:text-gray-900"
+                    >
+                      Отмена
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleReset2faViaEmail}
+                    className="w-full text-[10px] font-semibold text-purple-600 dark:text-purple-400 hover:underline text-center"
+                  >
+                    Нет доступа к Authenticator? Сбросить через Email
+                  </button>
+                </form>
+              </>
+            )}
           </div>
         </div>
       )}

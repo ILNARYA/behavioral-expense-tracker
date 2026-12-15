@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { ShieldCheck, X, Copy, Check, KeyRound, Loader2 } from 'lucide-react';
 import { useFamily } from '../../context/FamilyContext';
-import { generateTOTPQRCodeUrl, verifyTOTPCode } from '../../utils/totp';
+import { generateRandomBase32Secret, generateTOTPQRCodeUrl, verifyTOTPCode } from '../../utils/totp';
 
 interface Props {
   isOpen: boolean;
@@ -9,7 +9,7 @@ interface Props {
 }
 
 export const TwoFactorAuthModal: React.FC<Props> = ({ isOpen, onClose }) => {
-  const { twoFactorEnabled, setTwoFactorEnabled, totpSecret, userProfile } = useFamily();
+  const { twoFactorEnabled, setTwoFactorEnabled, totpSecret, setTotpSecret, userProfile } = useFamily();
   const [code, setCode] = useState('');
   const [copied, setCopied] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -25,12 +25,18 @@ export const TwoFactorAuthModal: React.FC<Props> = ({ isOpen, onClose }) => {
       setSuccess(false);
       setLoadingQr(true);
 
+      if (!twoFactorEnabled && !totpSecret) {
+        setTotpSecret(generateRandomBase32Secret());
+        return;
+      }
+
       const targetEmail = userProfile?.email || 'yamayev2010@yandex.ru';
       generateTOTPQRCodeUrl(totpSecret, targetEmail).then((url) => {
         setQrCodeDataUrl(url);
         setLoadingQr(false);
       });
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, totpSecret, userProfile?.email]);
 
   if (!isOpen) return null;

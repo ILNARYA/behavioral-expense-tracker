@@ -66,6 +66,7 @@ interface FamilyContextType {
   privacyMode: boolean;
   twoFactorEnabled: boolean;
   totpSecret: string;
+  setTotpSecret: (secret: string) => void;
   setPinCode: (pin: string) => void;
   setIsPinSet: (enabled: boolean) => void;
   setPrivacyMode: (enabled: boolean) => void;
@@ -407,7 +408,16 @@ export const FamilyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     return localStorage.getItem('app-2fa-enabled') === 'true';
   });
 
-  const totpSecret = 'JBSWY3DPEHPK3PXP'; // Standard Base32 TOTP demo secret key
+  const [totpSecret, setTotpSecretState] = useState<string>(() => {
+    try {
+      const profile = JSON.parse(localStorage.getItem('app-user-profile') || '{}');
+      const email = profile.email ? String(profile.email).toLowerCase().trim() : '';
+      if (email) return localStorage.getItem(`app-2fa-secret-${email}`) || '';
+    } catch {
+      // ignore
+    }
+    return '';
+  });
 
   const [isLocked, setIsLocked] = useState<boolean>(() => {
     if (localStorage.getItem('app-is-demo') === 'true') return false;
@@ -769,6 +779,25 @@ export const FamilyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setPrivacyModeState(enabled);
     localStorage.setItem('app-privacy-mode', String(enabled));
   };
+
+  const setTotpSecret = (secret: string) => {
+    setTotpSecretState(secret);
+    if (userProfile && userProfile.email) {
+      const email = userProfile.email.toLowerCase().trim();
+      if (secret) {
+        localStorage.setItem(`app-2fa-secret-${email}`, secret);
+      } else {
+        localStorage.removeItem(`app-2fa-secret-${email}`);
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (userProfile?.email) {
+      const email = userProfile.email.toLowerCase().trim();
+      setTotpSecretState(localStorage.getItem(`app-2fa-secret-${email}`) || '');
+    }
+  }, [userProfile?.email]);
 
   const setTwoFactorEnabled = (enabled: boolean) => {
     setTwoFactorEnabledState(enabled);
@@ -1368,6 +1397,7 @@ export const FamilyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         privacyMode,
         twoFactorEnabled,
         totpSecret,
+        setTotpSecret,
         setPinCode,
         setIsPinSet,
         setPrivacyMode,

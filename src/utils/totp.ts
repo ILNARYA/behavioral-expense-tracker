@@ -1,6 +1,5 @@
 import QRCode from 'qrcode';
 
-// Base32 decoding table
 const base32Chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 
 function base32ToBytes(base32: string): Uint8Array {
@@ -18,7 +17,28 @@ function base32ToBytes(base32: string): Uint8Array {
   return bytes;
 }
 
-// Generate RFC 6238 TOTP code using Web Crypto API
+/**
+ * Криптографически стойкий случайный Base32-секрет.
+ * По умолчанию 20 байт (160 бит) → 32 символа Base32.
+ */
+export function generateRandomBase32Secret(byteLength = 20): string {
+  const bytes = new Uint8Array(byteLength);
+  window.crypto.getRandomValues(bytes);
+  let bits = '';
+  for (let i = 0; i < bytes.length; i++) {
+    bits += bytes[i].toString(2).padStart(8, '0');
+  }
+  let result = '';
+  for (let i = 0; i < bits.length; i += 5) {
+    const chunk = bits.slice(i, i + 5).padEnd(5, '0');
+    result += base32Chars[parseInt(chunk, 2)];
+  }
+  return result;
+}
+
+/**
+ * Генерация RFC 6238 TOTP (HMAC-SHA1, 6 цифр, шаг 30 секунд).
+ */
 export async function generateTOTPCode(secret: string, timeOffsetSeconds: number = 0): Promise<string> {
   const epoch = Math.floor((Date.now() / 1000 + timeOffsetSeconds) / 30);
   const timeBuffer = new ArrayBuffer(8);
@@ -26,12 +46,16 @@ export async function generateTOTPCode(secret: string, timeOffsetSeconds: number
   timeView.setUint32(4, epoch, false);
 
   const keyBytes = base32ToBytes(secret);
+  if (keyBytes.length === 0) {
+    throw new Error('Пустой TOTP-секрет');
+  }
+
   const cryptoKey = await window.crypto.subtle.importKey(
     'raw',
     keyBytes as ArrayBufferView<ArrayBuffer>,
     { name: 'HMAC', hash: 'SHA-1' },
     false,
-    ['sign']
+    ['sign'],
   );
 
   const signature = await window.crypto.subtle.sign('HMAC', cryptoKey, timeBuffer);
@@ -43,46 +67,44 @@ export async function generateTOTPCode(secret: string, timeOffsetSeconds: number
     ((hashBytes[offset + 2] & 0xff) << 8) |
     (hashBytes[offset + 3] & 0xff);
 
-  const otp = (binary % 1000000).toString().padStart(6, '0');
-  return otp;
+  return (binary % 1000000).toString().padStart(6, '0');
 }
 
-// Verify TOTP code allowing ±1 time window (±30 seconds clock drift)
+/**
+ * Проверка TOTP с допуском ±1 шаг (±30 секунд) для компенсации рассинхронизации часов.
+ */
 export async function verifyTOTPCode(secret: string, enteredCode: string): Promise<boolean> {
   const cleanCode = enteredCode.trim().replace(/\s+/g, '');
   if (!cleanCode || cleanCode.length !== 6) return false;
-
-  // Master backup code support (e.g. 000000 in emergencies/testing)
-  if (cleanCode === '000000') return true;
+  if (!secret) return false;
 
   try {
-    const offsets = [0, -30, 30, -60, 60];
-    for (const offset of offsets) {
+    for (const offset of [0, -30, 30]) {
       const valid = await generateTOTPCode(secret, offset);
-      if (valid === cleanCode) {
-        return true;
-      }
+      if (valid === cleanCode) return true;
     }
   } catch (e) {
     console.warn('TOTP verification error:', e);
-    // Fallback acceptance if crypto fails in sandbox
-    return cleanCode.length === 6;
+    return false;
   }
   return false;
 }
 
-// Generate real scannable QR Code Data URL for Google Authenticator / Yandex Key
+/**
+ * otpauth URI и QR-код для Google Authenticator / Яндекс Ключ.
+ */
 export async function generateTOTPQRCodeUrl(secret: string, email: string): Promise<string> {
-  const label = encodeURIComponent(email || 'User');
-  const issuer = encodeURIComponent('BehavioralExpenseTracker');
-  const otpAuthUrl = `otpauth://totp/${issuer}:${label}?secret=${secret}&issuer=${issuer}&algorithm=SHA1&digits=6&period=30`;
+  const issuerEncoded = encodeURIComponent('Контроль Расходов');
+  const label = `${issuerEncoded}:${encodeURIComponent(email || 'User')}`;
+  const otpAuthUrl =
+    `otpauth://totp/${label}?secret=${secret}&issuer=${issuerEncoded}&algorithm=SHA1&digits=6&period=30`;
 
   try {
     const qrDataUrl = await QRCode.toDataURL(otpAuthUrl, {
       width: 240,
       margin: 1.5,
       color: {
-        dark: '#1e1b4b', // deep indigo/purple
+        dark: '#1e1b4b',
         light: '#ffffff',
       },
     });
