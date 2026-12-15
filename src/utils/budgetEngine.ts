@@ -182,10 +182,12 @@ export function computeImpulseStreak(
       dirtyDays.add(e.date.slice(0, 10));
     }
   }
+  if (dirtyDays.size === 0) return 0;
   const cursor = new Date(now);
   if (dirtyDays.has(localDateKey(cursor))) cursor.setDate(cursor.getDate() - 1);
   let streak = 0;
-  while (!dirtyDays.has(localDateKey(cursor))) {
+  const MAX_STREAK_DAYS = 366;
+  while (streak < MAX_STREAK_DAYS && !dirtyDays.has(localDateKey(cursor))) {
     streak += 1;
     cursor.setDate(cursor.getDate() - 1);
   }

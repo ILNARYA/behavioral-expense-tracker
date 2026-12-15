@@ -27,15 +27,15 @@ const AppContent: React.FC = () => {
   const { isAuthenticated, showPinSetupModal, closePinSetup } = useFamily();
 
   React.useEffect(() => {
-    if ('serviceWorker' in navigator) {
-      let refreshing = false;
-      navigator.serviceWorker.addEventListener('controllerchange', () => {
-        if (!refreshing) {
-          refreshing = true;
-          window.location.reload();
-        }
-      });
-    }
+    if (!('serviceWorker' in navigator)) return;
+    let refreshing = false;
+    const handleControllerChange = () => {
+      if (refreshing) return;
+      refreshing = true;
+      window.location.reload();
+    };
+    navigator.serviceWorker.addEventListener('controllerchange', handleControllerChange);
+    return () => navigator.serviceWorker.removeEventListener('controllerchange', handleControllerChange);
   }, []);
 
   if (!isAuthenticated) {
