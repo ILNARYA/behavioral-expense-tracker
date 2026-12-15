@@ -12,6 +12,12 @@ export function useReceiptScanner() {
     setLoading(true);
     setError(null);
     setResult(null);
+    setStep('');
+    console.info('[ReceiptScanner] Старт распознавания', {
+      name: file.name,
+      size: file.size,
+      type: file.type,
+    });
     try {
       // Ранняя проверка размера, чтобы не гонять тяжёлый PDF через сеть.
       if (file.size > MAX_RECEIPT_FILE_MB * 1024 * 1024) {
@@ -20,13 +26,21 @@ export function useReceiptScanner() {
         );
       }
       const r = await recognizeReceipt(file, setStep);
+      console.info('[ReceiptScanner] Распознавание завершено', {
+        merchant: r.merchant,
+        items: r.items.length,
+        total: r.total,
+      });
       setResult(r);
       return r;
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      const message = e instanceof Error ? e.message : String(e);
+      console.error('[ReceiptScanner] Ошибка распознавания', e);
+      setError(message);
       return null;
     } finally {
       setLoading(false);
+      setStep('');
     }
   }, []);
 

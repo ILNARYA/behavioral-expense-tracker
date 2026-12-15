@@ -5,6 +5,9 @@ import { compressImage, fileToBase64 } from './imageCompress';
 /** Максимальный размер электронного чека (PDF) или фото, принимаемого сканером. */
 export const MAX_RECEIPT_FILE_MB = 4;
 
+/** Таймаут запроса к Google Apps Script, мс. */
+export const RECEIPT_REQUEST_TIMEOUT_MS = 25_000;
+
 export interface ReceiptVisionItem {
   name: string;
   price: number;
@@ -43,9 +46,13 @@ function buildPrompt(): string {
     '}',
     'Правила:',
     '1. Разбей чек на отдельные позиции. Сумма всех позиций (price × quantity) должна быть близка к total.',
-    '2. Для банковской PDF-выписки: если позиций нет, создай одну позицию с суммой перевода/покупки, названием получателя и categoryId по смыслу операции.',
+    '2. Банковские справки по операции (PDF или скриншоты СберБанк Онлайн, Т-Банк и др.) часто не содержат списка товаров — только магазин/получатель, дату и общую сумму. Если детализации по товарам нет или она неполная, ОБЯЗАТЕЛЬНО создай одну общую позицию:',
+    '   • name: "Покупка: <магазин/получатель>" (например, "Покупка: AliExpress");',
+    '   • price: общая сумма операции (например, 9473), quantity: 1;',
+    '   • categoryId: определи по смыслу операции/магазина из справочника (например, AliExpress → trinkets — «Безделушки / Импульсивные покупки»).',
+    '   Массив items НИКОГДА не может быть пустым: если товаров нет, верни ровно одну такую позицию на сумму total.',
     '3. Для каждой позиции выбери categoryId СТРОГО из списка: ' + categories + '.',
-    '4. Ориентиры: продукты (молоко, хлеб, мясо, овощи, супермаркеты) → groceries; коммуналка/связь → utilities; транспорт/такси/бензин → transport; бытовая химия/посуда → household; чипсы/газировка/сладости → junkfood; бургеры/пицца/шаурма → fastfood; орешки/батончики/печенье → snacks; сувениры/игрушки/аксессуары → trinkets; кофе на вынос → coffee; алкоголь → alcohol; не уверен → other.',
+    '4. Ориентиры: продукты (молоко, хлеб, мясо, овощи, супермаркеты) → groceries; коммуналка/связь → utilities; транспорт/такси/бензин → transport; бытовая химия/посуда → household; чипсы/газировка/сладости → junkfood; бургеры/пицца/шаурма → fastfood; орешки/батончики/печенье → snacks; сувениры/игрушки/аксессуары/маркетплейсы без уточнения (AliExpress и т.п.) → trinkets; кофе на вынос → coffee; алкоголь → alcohol; не уверен → other.',
     '5. Дату приводи к YYYY-MM-DD. Если распознать не удалось — оставь пустую строку.',
     '6. Никакого текста вне JSON.',
   ].join('\n');
@@ -150,12 +157,22 @@ export async function recognizeReceipt(file: File, onProgress?: ProgressFn): Pro
   const prompt = buildPrompt();
   const appsScriptUrl = getAppsScriptUrl();
   if (!appsScriptUrl) {
-    throw new Error('Не настроен URL Google Apps Script. Укажите его в Настройках.');
+    throw new Error('Не задан URL скрипта в Настройках (Google Apps Script).');
   }
 
   onProgress?.(isPdf ? 'Разбор PDF-квитанции нейросетью…' : 'Распознавание позиций чека нейросетью…');
 
+  console.info('[ReceiptVision] Отправка запроса в Apps Script', {
+    action: 'ocrReceipt',
+    mimeType,
+    base64Chars: base64.length,
+    url: appsScriptUrl,
+  });
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), RECEIPT_REQUEST_TIMEOUT_MS);
   let res: Response;
+  let rawText = '';
   try {
     res = await fetch(appsScriptUrl, {
       method: 'POST',
@@ -168,20 +185,52 @@ export async function recognizeReceipt(file: File, onProgress?: ProgressFn): Pro
         prompt,
         responseMimeType: 'application/json',
       }),
+      signal: controller.signal,
     });
+    rawText = await res.text();
   } catch (e) {
-    throw new Error('Не удалось связаться с OCR-шлюзом Apps Script: ' + (e instanceof Error ? e.message : String(e)));
+    const errorName = (e as { name?: string } | null)?.name;
+    const errorMessage = e instanceof Error ? e.message : String(e);
+    const aborted = errorName === 'AbortError' || /abort/i.test(errorMessage);
+    const message = aborted
+      ? `Apps Script не ответил за ${RECEIPT_REQUEST_TIMEOUT_MS / 1000} с (таймаут). Проверьте развёртывание скрипта и интернет.`
+      : 'Не удалось связаться с OCR-шлюзом Apps Script: ' + errorMessage;
+    console.error('[ReceiptVision] Ошибка запроса к Apps Script', { aborted, error: e });
+    throw new Error(message);
+  } finally {
+    clearTimeout(timeoutId);
   }
 
-  const data = await res.json().catch(() => null);
+  console.info('[ReceiptVision] Ответ Apps Script', {
+    httpStatus: res.status,
+    ok: res.ok,
+    raw: rawText,
+  });
+
+  let data: any = null;
+  try {
+    data = rawText ? JSON.parse(rawText) : null;
+  } catch (parseError) {
+    console.error('[ReceiptVision] Ответ Apps Script не является JSON', parseError, rawText);
+  }
+
   if (!res.ok) {
-    const reason = data?.message || data?.error || '';
-    throw new Error(`OCR-шлюз вернул HTTP ${res.status}${reason ? ': ' + reason : ''}`);
+    const reason = data?.message || data?.error || rawText.slice(0, 300);
+    throw new Error(`Apps Script вернул HTTP ${res.status}${reason ? ': ' + reason : ''}`);
   }
-  if (!data?.success || !data.text) {
+  if (!data) {
+    throw new Error(`Apps Script вернул не-JSON: ${rawText.slice(0, 300) || 'пустой ответ'}`);
+  }
+  if (!data.success || !data.text) {
     const reason = data?.message || data?.error || 'Gemini не вернул результат';
-    throw new Error(String(reason));
+    throw new Error(`Apps Script вернул: ${reason}`);
   }
 
-  return parseReceiptJson(String(data.text), file.name.replace(/\.[^.]+$/, ''));
+  console.info('[ReceiptVision] Gemini ответил, модель:', data.model || 'не указана');
+  try {
+    return parseReceiptJson(String(data.text), file.name.replace(/\.[^.]+$/, ''));
+  } catch (e) {
+    console.error('[ReceiptVision] Не удалось разобрать JSON от Gemini', e, String(data.text).slice(0, 1000));
+    throw e;
+  }
 }

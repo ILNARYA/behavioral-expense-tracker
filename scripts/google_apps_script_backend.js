@@ -148,6 +148,39 @@ function logErrorToSheet(module, errorDesc, userEmail, details) {
   }
 }
 
+/**
+ * Логирование шагов OCR в лист «Логи_API».
+ * Автоматически создаёт лист и хранит только последние 200 строк.
+ */
+function logToSheet(stage, status, message, payloadPreview) {
+  try {
+    var ss = getSpreadsheet();
+    var sheet = ss.getSheetByName('Логи_API');
+    if (!sheet) {
+      sheet = ss.insertSheet('Логи_API');
+      sheet.appendRow(['Время', 'Этап', 'Статус', 'Сообщение / Ошибка', 'Детали (модель / размер)']);
+      var hdr = sheet.getRange(1, 1, 1, 5);
+      hdr.setFontWeight('bold');
+      hdr.setBackground('#e0f2fe');
+      hdr.setFontColor('#0c4a6e');
+      sheet.setFrozenRows(1);
+    }
+    sheet.appendRow([
+      new Date().toISOString(),
+      String(stage || '').substring(0, 120),
+      String(status || '').substring(0, 80),
+      String(message || '').substring(0, 500),
+      String(payloadPreview || '').substring(0, 500)
+    ]);
+    var lastRow = sheet.getLastRow();
+    if (lastRow > 201) {
+      sheet.deleteRows(2, lastRow - 201);
+    }
+  } catch (e) {
+    Logger.log('Could not log to Логи_API: ' + e);
+  }
+}
+
 const SHEET_NAMES = {
   USERS: 'users',
   CODES: 'Коды_Верификации',
@@ -733,6 +766,14 @@ function doPost(e) {
 
     // 5. НЕЙРОСЕТЕВОЙ OCR-ШЛЮЗ GEMINI API ДЛЯ ФОТО И PDF-ЧЕКОВ
     if (action === 'geminiVision' || action === 'ocrReceipt') {
+      var ocrBase64 = payload.image || payload.data || payload.base64 || '';
+      var ocrMimeType = payload.mimeType || 'image/jpeg';
+      logToSheet(
+        '1. Получение запроса',
+        'INFO',
+        'doPost получил ' + action,
+        'base64=' + ocrBase64.length + ' символов; mimeType=' + ocrMimeType
+      );
       return handleGeminiVision(payload);
     }
 
@@ -762,6 +803,7 @@ function doPost(e) {
 
     return jsonResponse({ success: true, message: 'OK' });
   } catch (err) {
+    logToSheet('doPost', 'ERROR', 'Необработанная ошибка: ' + err.toString(), 'action=' + (typeof action !== 'undefined' ? action : 'unknown'));
     return jsonResponse({ success: false, error: err.toString() });
   }
 }
@@ -801,9 +843,13 @@ function buildVisionPrompt(userPrompt) {
     '}',
     'Правила:',
     '1. Разбей чек на отдельные позиции. Сумма всех позиций (price × quantity) должна быть близка к total.',
-    '2. Для банковской PDF-выписки: если позиций нет, создай одну позицию с суммой перевода/покупки, названием получателя и categoryId по смыслу операции.',
+    '2. Банковские справки по операции (PDF или скриншоты СберБанк Онлайн, Т-Банк и др.) часто не содержат списка товаров — только магазин/получатель, дату и общую сумму. Если детализации по товарам нет или она неполная, ОБЯЗАТЕЛЬНО создай одну общую позицию:',
+    '   • name: "Покупка: <магазин/получатель>" (например, "Покупка: AliExpress");',
+    '   • price: общая сумма операции (например, 9473), quantity: 1;',
+    '   • categoryId: определи по смыслу операции/магазина из справочника (например, AliExpress → trinkets — «Безделушки / Импульсивные покупки»).',
+    '   Массив items НИКОГДА не может быть пустым: если товаров нет, верни ровно одну такую позицию на сумму total.',
     '3. Для каждой позиции выбери categoryId СТРОГО из списка: ' + categories + '.',
-    '4. Ориентиры: продукты (молоко, хлеб, мясо, овощи, супермаркеты) → groceries; коммуналка/связь → utilities; транспорт/такси/бензин → transport; бытовая химия/посуда → household; чипсы/газировка/сладости → junkfood; бургеры/пицца/шаурма → fastfood; орешки/батончики/печенье → snacks; сувениры/игрушки/аксессуары → trinkets; кофе на вынос → coffee; алкоголь → alcohol; не уверен → other.',
+    '4. Ориентиры: продукты (молоко, хлеб, мясо, овощи, супермаркеты) → groceries; коммуналка/связь → utilities; транспорт/такси/бензин → transport; бытовая химия/посуда → household; чипсы/газировка/сладости → junkfood; бургеры/пицца/шаурма → fastfood; орешки/батончики/печенье → snacks; сувениры/игрушки/аксессуары/маркетплейсы без уточнения (AliExpress и т.п.) → trinkets; кофе на вынос → coffee; алкоголь → alcohol; не уверен → other.',
     '5. Дату приводи к YYYY-MM-DD. Если распознать не удалось — оставь пустую строку.',
     '6. Никакого текста вне JSON.'
   ].join('\n');
@@ -819,6 +865,7 @@ function handleGeminiVision(payload) {
   var isImage = mimeType.indexOf('image/') === 0;
   var isPdf = mimeType === 'application/pdf';
   if (!isImage && !isPdf) {
+    logToSheet('1. Проверка MIME', 'ERROR', 'Неподдерживаемый тип файла: ' + mimeType, 'mimeType=' + mimeType);
     return jsonResponse({
       success: false,
       error: 'UNSUPPORTED_MIME',
@@ -828,12 +875,14 @@ function handleGeminiVision(payload) {
 
   var apiKey = getGeminiApiKey();
   if (!apiKey) {
+    logToSheet('2. Проверка GEMINI_API_KEY', 'ERROR', 'API-ключ Gemini не найден в свойствах скрипта', 'Проверены: GEMINI_API_KEY, GEMINI_KEY, API_KEY');
     return jsonResponse({
       success: false,
       error: 'GEMINI_KEY_MISSING',
       message: 'API ключ Gemini не найден. Добавьте свойство GEMINI_API_KEY в Настройках проекта (Project Settings -> Script Properties) Google Apps Script.'
     });
   }
+  logToSheet('2. Проверка GEMINI_API_KEY', 'OK', 'API-ключ Gemini найден', 'ключ скрыт');
 
   var models = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.1-flash-lite'];
   var lastError = '';
@@ -873,7 +922,14 @@ function handleGeminiVision(payload) {
         };
         var res = UrlFetchApp.fetch(url, options);
         var code = res.getResponseCode();
-        var responseText = res.getContentText();
+        var responseText = String(res.getContentText() || '');
+
+        logToSheet(
+          '3. Вызов модели ' + modelName,
+          (code >= 200 && code < 300) ? 'HTTP ' + code : 'ERROR',
+          'Попытка ' + attempt + '/' + maxAttempts + ', HTTP ' + code,
+          'model=' + modelName + '; ответ: ' + responseText.substring(0, 300)
+        );
 
         if (code >= 200 && code < 300) {
           var parsed = JSON.parse(responseText);
@@ -886,8 +942,32 @@ function handleGeminiVision(payload) {
             }
           }
           if (reply && reply.trim()) {
+            var itemsCount = -1;
+            var parseNote = '';
+            try {
+              var cleanedReply = reply.replace(/```json/gi, '').replace(/```/g, '').trim();
+              var jsonStart = cleanedReply.indexOf('{');
+              var jsonEnd = cleanedReply.lastIndexOf('}');
+              var replyJson = jsonStart >= 0 && jsonEnd > jsonStart
+                ? cleanedReply.substring(jsonStart, jsonEnd + 1)
+                : cleanedReply;
+              var replyObj = JSON.parse(replyJson);
+              if (replyObj && Array.isArray(replyObj.items)) {
+                itemsCount = replyObj.items.length;
+              }
+            } catch (parseErr) {
+              parseNote = '; JSON не разобран: ' + parseErr.toString().substring(0, 150);
+            }
+            logToSheet(
+              '4. Результат парсинга',
+              itemsCount >= 0 ? 'OK' : 'WARN',
+              'Распознано позиций: ' + (itemsCount >= 0 ? itemsCount : 'неизвестно') + parseNote,
+              'model=' + modelName + '; response: ' + reply.substring(0, 300)
+            );
             return jsonResponse({ success: true, model: modelName, text: reply.trim() });
           }
+          lastError = 'Пустой ответ модели ' + modelName + ': ' + responseText.substring(0, 300);
+          break;
         } else if (code === 503 || code === 429) {
           lastError = 'HTTP ' + code + ' (' + modelName + '): ' + responseText;
           if (attempt < maxAttempts) {
@@ -899,6 +979,12 @@ function handleGeminiVision(payload) {
         }
       } catch (e) {
         lastError = e.toString();
+        logToSheet(
+          '3. Вызов модели ' + modelName,
+          'ERROR',
+          'Исключение: ' + lastError.substring(0, 300),
+          'model=' + modelName + '; попытка ' + attempt + '/' + maxAttempts
+        );
         break;
       }
     }
@@ -907,10 +993,12 @@ function handleGeminiVision(payload) {
   if (lastError.indexOf('UrlFetchApp') !== -1 || lastError.indexOf('external_request') !== -1) {
     var authMsg = 'В Google Apps Script не подтверждены права на вызовы Gemini (UrlFetchApp). Выберите функцию "authorizeAllPermissions" в редакторе скрипта и нажмите "Выполнить" (Run ▶).';
     logErrorToSheet('GeminiVision', 'Отсутствует разрешение UrlFetchApp', '', authMsg);
+    logToSheet('4. Результат', 'ERROR', authMsg, 'UrlFetchApp не авторизован');
     return jsonResponse({ success: false, error: 'URLFETCH_NOT_AUTHORIZED', message: authMsg });
   }
 
   logErrorToSheet('GeminiVision', lastError, '', prompt);
+  logToSheet('4. Результат', 'ERROR', 'Не удалось получить ответ: ' + lastError.substring(0, 500), 'Модели: ' + models.join(', '));
   return jsonResponse({
     success: false,
     error: lastError || 'VISION_FAILED',

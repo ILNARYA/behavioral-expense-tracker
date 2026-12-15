@@ -334,9 +334,15 @@ export const ReceiptScannerModal: React.FC<Props> = ({ isOpen, onClose, initialM
             </div>
 
             {error && (
-              <div className="p-2.5 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 text-[11px] text-rose-700 dark:text-rose-300 flex items-start gap-1.5">
+              <div
+                role="alert"
+                className="p-2.5 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 text-[11px] text-rose-700 dark:text-rose-300 flex items-start gap-1.5"
+              >
                 <AlertCircle size={14} className="flex-shrink-0 mt-0.5" />
-                <span className="leading-relaxed">{error}</span>
+                <div className="min-w-0">
+                  <p className="font-bold">Не удалось распознать чек</p>
+                  <p className="leading-relaxed break-words">{error}</p>
+                </div>
               </div>
             )}
 
