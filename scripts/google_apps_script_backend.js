@@ -800,44 +800,41 @@ function handleSyncReceipt(ss, payload) {
   };
 
   var receiptSheet = resolveSheet(ss, 'receipts');
-  var data = receiptSheet.getDataRange().getValues();
-  var updated = false;
-  if (data.length > 1) {
-    var headers = data[0].map(function (h) { return h ? h.toString().trim().replace(/^\ufeff/, '') : ''; });
-    var idCol = headers.indexOf('ID');
+  var receiptData = receiptSheet.getDataRange().getValues();
+  var removedReceipts = 0;
+  if (receiptData.length > 1) {
+    var receiptHeaders = receiptData[0].map(function (h) { return h ? h.toString().trim().replace(/^\ufeff/, '') : ''; });
+    var idCol = receiptHeaders.indexOf('ID');
+    if (idCol === -1) idCol = receiptHeaders.indexOf('ID_Чека');
     if (idCol === -1) idCol = 0;
-    for (var r = 1; r < data.length; r++) {
-      if ((data[r][idCol] || '').toString() === receiptId) {
-        var existing = data[r];
-        var nextRow = headers.map(function (header, idx) {
-          if (header.toLowerCase() === 'id') return receiptId;
-          var incoming = getRecordValue(receiptRecord, header);
-          return incoming !== undefined ? incoming : existing[idx];
-        });
-        receiptSheet.getRange(r + 1, 1, 1, headers.length).setValues([nextRow]);
-        updated = true;
-        break;
+    // Удаляем все старые строки этого чека снизу вверх, чтобы не оставить дубликаты.
+    for (var r = receiptData.length - 1; r >= 1; r--) {
+      if (String(receiptData[r][idCol] || '').trim() === String(receiptId).trim()) {
+        receiptSheet.deleteRow(r + 1);
+        removedReceipts++;
       }
     }
-  }
-  if (!updated) {
-    appendRecordToSheet(receiptSheet, receiptRecord);
   }
 
   var itemSheet = resolveSheet(ss, 'receipt_items');
-  if (updated) {
-    var itemData = itemSheet.getDataRange().getValues();
-    if (itemData.length > 1) {
-      var itemHeaders = itemData[0].map(function (h) { return h ? h.toString().trim().replace(/^\ufeff/, '') : ''; });
-      var receiptCol = itemHeaders.indexOf('ID_чека');
-      if (receiptCol === -1) receiptCol = 1;
-      for (var ri = itemData.length - 1; ri >= 1; ri--) {
-        if ((itemData[ri][receiptCol] || '').toString() === receiptId) {
-          itemSheet.deleteRow(ri + 1);
-        }
+  var itemData = itemSheet.getDataRange().getValues();
+  var removedItems = 0;
+  if (itemData.length > 1) {
+    var itemHeaders = itemData[0].map(function (h) { return h ? h.toString().trim().replace(/^\ufeff/, '') : ''; });
+    var receiptCol = itemHeaders.indexOf('ID_чека');
+    if (receiptCol === -1) receiptCol = itemHeaders.indexOf('ID_Чека');
+    if (receiptCol === -1) receiptCol = 1;
+    // Удаляем все старые позиции этого чека снизу вверх.
+    for (var ri = itemData.length - 1; ri >= 1; ri--) {
+      if (String(itemData[ri][receiptCol] || '').trim() === String(receiptId).trim()) {
+        itemSheet.deleteRow(ri + 1);
+        removedItems++;
       }
     }
   }
+
+  // Только после полной очистки старых строк пишем актуальный чек и его позиции.
+  appendRecordToSheet(receiptSheet, receiptRecord);
   for (var i = 0; i < items.length; i++) {
     var it = items[i] || {};
     appendRecordToSheet(itemSheet, {
@@ -850,7 +847,16 @@ function handleSyncReceipt(ss, payload) {
     });
   }
 
-  return jsonResponse({ success: true, receiptId: receiptId, itemsCount: items.length, duplicate: updated, updated: updated });
+  var hadExisting = removedReceipts > 0 || removedItems > 0;
+  return jsonResponse({
+    success: true,
+    receiptId: receiptId,
+    itemsCount: items.length,
+    duplicate: hadExisting,
+    updated: hadExisting,
+    removedReceipts: removedReceipts,
+    removedItems: removedItems
+  });
 }
 
 /**

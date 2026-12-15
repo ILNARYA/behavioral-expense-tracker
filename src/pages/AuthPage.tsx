@@ -11,6 +11,7 @@ import {
   getAppsScriptUrl,
   fetchRemoteUsers,
   findUserByEmail,
+  fetchRemoteUsersStrict,
   appendUserToRemoteSheet,
   sendPasswordResetOtp,
   resetRemoteUserPassword,
@@ -175,33 +176,34 @@ export const AuthPage: React.FC = () => {
         return;
       }
 
-      // 3. Если пользователя нет на этом устройстве — обязательно проверяем лист users в Google Таблице.
+      // 3. Если пользователя нет на этом устройстве — обязательно ждём ответ листа users из Google Таблицы.
       let appsScriptUser: any = null;
-      if (!registeredUser && !isCurrentSaved && getAppsScriptUrl()) {
-        try {
-          let remoteMatch: any = await findUserByEmail(cleanLogin);
+      let remoteLookupError = '';
+      if (!registeredUser && !isCurrentSaved) {
+        if (!getAppsScriptUrl()) {
+          remoteLookupError = 'URL Google Apps Script не настроен. Подключите базу кнопкой «Подключение к базе».';
+        } else {
+          const remoteResult = await fetchRemoteUsersStrict();
+          if (!remoteResult.ok) {
+            remoteLookupError = remoteResult.error || 'Ошибка соединения с Google Apps Script';
+            console.error('[Auth] Не удалось загрузить users:', remoteLookupError);
+          } else {
+            const emailNeedle = loginId.trim().toLowerCase();
+            const personalIdNeedle = loginId.trim().toUpperCase();
+            const remoteMatch: any = remoteResult.users.find((u: any) => {
+              const userEmail = String(u.Email ?? u.email ?? '').trim().toLowerCase();
+              const userPersonalId = String(u['Персональный_ID'] ?? u.personalId ?? '').trim().toUpperCase();
+              return (
+                (emailNeedle.includes('@') && userEmail === emailNeedle) ||
+                (personalIdNeedle && userPersonalId === personalIdNeedle)
+              );
+            });
 
-          // Login by personal ID (FAM-XXXX) — findUserByEmail matches by email only.
-          if (!remoteMatch && !cleanLogin.includes('@')) {
-            const remoteUsers = await fetchRemoteUsers();
-            remoteMatch = remoteUsers.find((u: any) => {
-              const ids = [
-                u['ID_Пользователя'],
-                u['Персональный_ID'],
-                u.ID_Пользователя,
-                u.personalId,
-                u.id,
-              ];
-              return ids.some((value) => String(value || '').trim().toLowerCase() === cleanLogin);
-            }) || null;
+            if (remoteMatch) {
+              appsScriptUser = normalizeRemoteUser(remoteMatch, cleanLogin);
+              cacheUserLocally(appsScriptUser);
+            }
           }
-
-          if (remoteMatch) {
-            appsScriptUser = normalizeRemoteUser(remoteMatch, cleanLogin);
-            cacheUserLocally(appsScriptUser);
-          }
-        } catch (err) {
-          console.warn('Google Sheets users query notice:', err);
         }
       }
 
@@ -209,10 +211,12 @@ export const AuthPage: React.FC = () => {
 
       // STRICT VALIDATION: If user does not exist in any database
       if (!matchedUser) {
-        const hint = getAppsScriptUrl()
-          ? ' Пожалуйста, пройдите регистрацию.'
-          : ' Подключите базу: кнопка «Подключение к базе» → URL Google Apps Script.';
-        setSuccessToast(`❌ Пользователь «${loginId}» не найден в базе.${hint}`);
+        if (remoteLookupError) {
+          setSuccessToast(`❌ Не удалось проверить пользователя в Google Таблице: ${remoteLookupError}`);
+          setTimeout(() => setSuccessToast(null), 6500);
+          return;
+        }
+        setSuccessToast(`❌ Пользователь «${loginId}» не найден в базе. Пожалуйста, пройдите регистрацию.`);
         setTimeout(() => setSuccessToast(null), 5000);
         return;
       }

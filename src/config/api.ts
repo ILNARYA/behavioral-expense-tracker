@@ -89,25 +89,73 @@ export interface RemoteUserRecord {
   [key: string]: any;
 }
 
+export interface RemoteUsersFetchResult {
+  ok: boolean;
+  users: RemoteUserRecord[];
+  error?: string;
+}
+
+/**
+ * Строгая загрузка пользователей: ?action=pullAll с fallback на ?table=users.
+ * Возвращает реальную ошибку соединения, чтобы экран входа не путал её с «пользователь не найден».
+ */
+export async function fetchRemoteUsersStrict(): Promise<RemoteUsersFetchResult> {
+  const url = getAppsScriptUrl();
+  if (!url) {
+    return { ok: false, users: [], error: 'URL Google Apps Script не настроен' };
+  }
+
+  let pullError = '';
+  try {
+    const pullRes = await fetchWithTimeout(`${url}?action=pullAll`, { method: 'GET' });
+    if (pullRes.ok) {
+      const pullJson = await pullRes.json();
+      const remoteData = pullJson?.data;
+      if (
+        pullJson?.success &&
+        remoteData &&
+        typeof remoteData === 'object' &&
+        !Array.isArray(remoteData) &&
+        Array.isArray(remoteData.users)
+      ) {
+        return { ok: true, users: remoteData.users as RemoteUserRecord[] };
+      }
+      if (pullJson?.message || pullJson?.error) {
+        pullError = String(pullJson.message || pullJson.error);
+      }
+    } else {
+      pullError = `HTTP ${pullRes.status}`;
+    }
+  } catch (err: any) {
+    pullError = err?.name === 'AbortError' ? 'Превышен таймаут запроса' : err?.message || 'Ошибка сети';
+  }
+
+  try {
+    const res = await fetchWithTimeout(`${url}?table=users`, { method: 'GET' });
+    if (!res.ok) {
+      return { ok: false, users: [], error: pullError || `HTTP ${res.status}` };
+    }
+    const data = await res.json();
+    if (data && data.success && Array.isArray(data.data)) {
+      return { ok: true, users: data.data };
+    }
+    return {
+      ok: false,
+      users: [],
+      error: String(data?.message || data?.error || pullError || 'Некорректный ответ Google Apps Script'),
+    };
+  } catch (err: any) {
+    const reason = err?.name === 'AbortError' ? 'Превышен таймаут запроса' : err?.message || 'Ошибка сети';
+    return { ok: false, users: [], error: `Не удалось связаться с Google Apps Script: ${reason}` };
+  }
+}
+
 /**
  * Fetch all registered users from the Google Sheets backend table
  */
 export async function fetchRemoteUsers(): Promise<RemoteUserRecord[]> {
-  const url = getAppsScriptUrl();
-  if (!url) return [];
-  try {
-    const res = await fetchWithTimeout(`${url}?table=users`, {
-      method: 'GET',
-    });
-    if (!res.ok) return [];
-    const data = await res.json();
-    if (data && data.success && Array.isArray(data.data)) {
-      return data.data;
-    }
-  } catch (err) {
-    console.warn('fetchRemoteUsers error:', err);
-  }
-  return [];
+  const result = await fetchRemoteUsersStrict();
+  return result.ok ? result.users : [];
 }
 
 /**

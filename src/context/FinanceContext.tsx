@@ -171,6 +171,7 @@ interface FinanceContextType {
   loadDemo: () => void;
   resetAll: () => void;
   syncFinanceWithCloud: (options?: { push?: boolean }) => Promise<FinanceSyncResult>;
+  isSyncing: boolean;
   cloudSyncNotice: CloudSyncNotice | null;
   clearCloudSyncNotice: () => void;
 }
@@ -186,6 +187,8 @@ export const FinanceProvider: FC<{ children: ReactNode }> = ({ children }) => {
   const [wishlist, setWishlist] = useState<WishlistItem[]>(initial.wishlist);
   const [cloudSyncNotice, setCloudSyncNotice] = useState<CloudSyncNotice | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
+  const [isSyncing, setIsSyncing] = useState(false);
+  const syncLockRef = useRef(false);
 
   const showCloudNotice = (kind: CloudSyncNotice['kind'], message: string) => {
     setCloudSyncNotice({ kind, message });
@@ -520,6 +523,12 @@ export const FinanceProvider: FC<{ children: ReactNode }> = ({ children }) => {
     };
     if (isDemoMode) return { ...empty, error: 'DEMO_MODE' };
     if (!appsScriptUrl) return { ...empty, error: 'BACKEND_NOT_CONFIGURED' };
+    if (syncLockRef.current) {
+      return { ...empty, error: 'SYNC_IN_PROGRESS' };
+    }
+
+    syncLockRef.current = true;
+    setIsSyncing(true);
 
     try {
       let cloud = await fetchAllCloudData();
@@ -656,6 +665,9 @@ export const FinanceProvider: FC<{ children: ReactNode }> = ({ children }) => {
         ...empty,
         error: err instanceof Error ? err.message : 'SYNC_FAILED',
       };
+    } finally {
+      syncLockRef.current = false;
+      setIsSyncing(false);
     }
   };
 
@@ -692,6 +704,7 @@ export const FinanceProvider: FC<{ children: ReactNode }> = ({ children }) => {
         loadDemo,
         resetAll,
         syncFinanceWithCloud,
+        isSyncing,
         cloudSyncNotice,
         clearCloudSyncNotice,
       }}

@@ -68,7 +68,7 @@ const SettingsPage: React.FC = () => {
     viewScope,
     setViewScope,
   } = useFamily();
-  const { loadDemo, expenses, budgets, currentMonthKey, exportBackup, importBackup, syncFinanceWithCloud } = useFinance();
+  const { loadDemo, expenses, budgets, currentMonthKey, exportBackup, importBackup, syncFinanceWithCloud, isSyncing } = useFinance();
 
   const [scriptUrlInput, setScriptUrlInput] = useState(appsScriptUrl);
   const [sheetUrlInput, setSheetUrlInput] = useState(googleSheetUrl);
@@ -733,11 +733,11 @@ const SettingsPage: React.FC = () => {
           </span>
           <button
             onClick={handleSyncNow}
-            disabled={syncing}
+            disabled={syncing || isSyncing}
             className="flex-shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-purple-50 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 text-xs font-bold hover:bg-purple-100 dark:hover:bg-purple-900 active:scale-95 transition-all"
           >
-            <RefreshCw size={12} className={syncing ? 'animate-spin' : ''} />
-            <span>{syncing ? 'Синхронизация...' : 'Обновить'}</span>
+            <RefreshCw size={12} className={syncing || isSyncing ? 'animate-spin' : ''} />
+            <span>{syncing || isSyncing ? 'Синхронизация...' : 'Обновить'}</span>
           </button>
         </div>
       </div>
@@ -952,22 +952,22 @@ const SettingsPage: React.FC = () => {
               </span>
               <button
                 onClick={handleSyncNow}
-                disabled={syncing}
+                disabled={syncing || isSyncing}
                 className="text-xs font-bold text-purple-700 dark:text-purple-400 hover:underline flex items-center gap-1 disabled:opacity-50"
               >
-                <RefreshCw size={12} className={syncing ? 'animate-spin' : ''} />
-                <span>{syncing ? 'Проверка...' : 'Проверить связь'}</span>
+                <RefreshCw size={12} className={syncing || isSyncing ? 'animate-spin' : ''} />
+                <span>{syncing || isSyncing ? 'Проверка...' : 'Проверить связь'}</span>
               </button>
             </div>
 
             <button
               type="button"
               onClick={handleFullSync}
-              disabled={syncing || !appsScriptUrl}
+              disabled={syncing || isSyncing || !appsScriptUrl}
               className="w-full py-2.5 bg-purple-700 hover:bg-purple-800 disabled:opacity-50 text-white rounded-xl text-[11px] font-bold shadow-md transition-all flex items-center justify-center gap-1.5 active:scale-95"
             >
-              <RefreshCw size={13} className={syncing ? 'animate-spin' : ''} />
-              <span>{syncing ? 'Синхронизация...' : 'Синхронизировать данные сейчас'}</span>
+              <RefreshCw size={13} className={syncing || isSyncing ? 'animate-spin' : ''} />
+              <span>{syncing || isSyncing ? 'Синхронизация...' : 'Синхронизировать данные сейчас'}</span>
             </button>
 
             {/* Collapsible Advanced Engineering Gateway Settings (Write-Only Secret) */}
