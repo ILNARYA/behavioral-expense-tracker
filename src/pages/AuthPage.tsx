@@ -143,30 +143,32 @@ export const AuthPage: React.FC = () => {
       return;
     }
 
-    // 3. Check Google Apps Script backend sheet (table=users)
+    // 3. Check Google Apps Script backend sheet (table=users) via findUserByEmail
     let appsScriptUser: any = null;
     if (!registeredUser && !knownAdult && !isCurrentSaved) {
       try {
-        const remoteUsers = await fetchRemoteUsers();
-        const remoteMatch = remoteUsers.find((u: any) => {
-          const uEmail = (u.Email || u.email || '').toString().toLowerCase().trim();
-          const uId = (u['ID_Пользователя'] || u['Персональный_ID'] || '').toString().toLowerCase().trim();
-          return uEmail === cleanLogin || uId === cleanLogin;
-        });
+        let remoteMatch: any = await findUserByEmail(cleanLogin);
+
+        // Login by personal ID (FAM-XXXX) — findUserByEmail matches by email only.
+        if (!remoteMatch && !cleanLogin.includes('@')) {
+          const remoteUsers = await fetchRemoteUsers();
+          remoteMatch = remoteUsers.find((u: any) => {
+            const uId = (u['ID_Пользователя'] || u['Персональный_ID'] || '').toString().toLowerCase().trim();
+            return uId === cleanLogin;
+          }) || null;
+        }
 
         if (remoteMatch) {
           appsScriptUser = {
             id: remoteMatch['ID_Пользователя'] || remoteMatch.id || `user_${Date.now()}`,
-            personalId: remoteMatch['Персональный_ID'] || remoteMatch.personalId || 'MED-9402',
+            personalId: remoteMatch['Персональный_ID'] || remoteMatch.personalId || '',
             email: (remoteMatch.Email || remoteMatch.email || cleanLogin).toString().trim(),
             name: `${remoteMatch['Имя'] || ''} ${remoteMatch['Фамилия'] || ''}`.trim() || 'Пользователь',
             firstName: remoteMatch['Имя'] || remoteMatch.firstName || 'Пользователь',
-            lastName: remoteMatch['Фамилия'] || remoteMatch.lastName || 'Семья',
+            lastName: remoteMatch['Фамилия'] || remoteMatch.lastName || '',
             middleName: remoteMatch['Отчество'] || remoteMatch.middleName || '',
             familyRole: remoteMatch['Роль_в_семье'] || 'head',
-            birthYear: Number(remoteMatch['Год_рождения']) || 1995,
-            gender: remoteMatch['Пол'] === 'Женский' ? 'female' : 'male',
-            password: remoteMatch['Пароль'] || 'pass1234',
+            password: remoteMatch['Пароль_хэш'] || remoteMatch['Пароль'] || remoteMatch.password || 'pass1234',
           };
           existingUsers.push(appsScriptUser);
           localStorage.setItem('app-users-registry-db', JSON.stringify(existingUsers));
@@ -285,15 +287,14 @@ export const AuthPage: React.FC = () => {
         if (remoteMatch) {
           userRecord = {
             id: remoteMatch['ID_Пользователя'] || remoteMatch.id || `user_${Date.now()}`,
-            personalId: remoteMatch['Персональный_ID'] || remoteMatch.personalId || 'MED-9402',
+            personalId: remoteMatch['Персональный_ID'] || remoteMatch.personalId || '',
             email: cleanEmail,
             name: `${remoteMatch['Имя'] || ''} ${remoteMatch['Фамилия'] || ''}`.trim() || name,
             firstName: remoteMatch['Имя'] || remoteMatch.firstName || 'Пользователь',
-            lastName: remoteMatch['Фамилия'] || remoteMatch.lastName || 'Семья',
+            lastName: remoteMatch['Фамилия'] || remoteMatch.lastName || '',
             middleName: remoteMatch['Отчество'] || remoteMatch.middleName || '',
             familyRole: remoteMatch['Роль_в_семье'] || 'head',
-            birthYear: Number(remoteMatch['Год_рождения']) || 1995,
-            gender: remoteMatch['Пол'] === 'Женский' ? 'female' : 'male',
+            password: remoteMatch['Пароль_хэш'] || remoteMatch['Пароль'] || remoteMatch.password || '',
           };
           existingUsers.push(userRecord);
           localStorage.setItem('app-users-registry-db', JSON.stringify(existingUsers));
@@ -335,7 +336,7 @@ export const AuthPage: React.FC = () => {
     }
   };
 
-  const completeLocalRegistration = (
+  const completeLocalRegistration = async (
     cleanEmail: string,
     method: 'email_local' | 'email_otp' | 'google',
   ) => {
@@ -343,7 +344,7 @@ export const AuthPage: React.FC = () => {
     const lastName = regLastName.trim();
     const newUserRecord = {
       id: `user_${Date.now()}`,
-      personalId: `MED-${Math.floor(1000 + Math.random() * 9000)}`,
+      personalId: `FAM-${Math.floor(1000 + Math.random() * 9000)}`,
       email: cleanEmail,
       name: `${firstName} ${lastName}`.trim(),
       firstName,
@@ -356,6 +357,7 @@ export const AuthPage: React.FC = () => {
       registeredMethod: method,
     };
 
+    // 1. Локальное сохранение профиля выполняется всегда и не зависит от сети.
     try {
       const existingUsers = JSON.parse(localStorage.getItem('app-users-registry-db') || '[]');
       const list = Array.isArray(existingUsers) ? existingUsers : [];
@@ -366,12 +368,6 @@ export const AuthPage: React.FC = () => {
       console.warn('Local registry save error:', err);
     }
 
-    if (isBackendConfigured) {
-      setTimeout(() => {
-        void appendUserToRemoteSheet(newUserRecord);
-      }, 600);
-    }
-
     register(newUserRecord);
     setDuplicatePromptEmail(null);
     setCodeError(null);
@@ -379,10 +375,22 @@ export const AuthPage: React.FC = () => {
     setMode('welcome');
     setRegStep('form');
     setSuccessToast('Аккаунт создан');
-    setTimeout(() => {
+
+    // 2. Регистрация/синхронизация с Google Sheets — с жёстким таймаутом 6 секунд,
+    //    чтобы Дашборд открывался даже при медленном ответе сервера Google.
+    try {
+      if (isBackendConfigured) {
+        await Promise.race([
+          appendUserToRemoteSheet(newUserRecord),
+          new Promise((resolve) => setTimeout(resolve, 6000)),
+        ]);
+      }
+    } catch (err) {
+      console.warn('Remote registration sync error:', err);
+    } finally {
       setSuccessToast(null);
       navigate('/', { replace: true });
-    }, 500);
+    }
   };
 
   // Registration submit (email OTP when backend is available, local account otherwise)
@@ -417,12 +425,12 @@ export const AuthPage: React.FC = () => {
     }
 
     if (isGooglePreAuth) {
-      completeLocalRegistration(cleanEmail, 'google');
+      await completeLocalRegistration(cleanEmail, 'google');
       return;
     }
 
     if (!getAppsScriptUrl()) {
-      completeLocalRegistration(cleanEmail, 'email_local');
+      await completeLocalRegistration(cleanEmail, 'email_local');
       return;
     }
 
@@ -443,7 +451,7 @@ export const AuthPage: React.FC = () => {
         setDuplicatePromptEmail(cleanEmail);
         return;
       }
-      completeLocalRegistration(cleanEmail, 'email_local');
+      await completeLocalRegistration(cleanEmail, 'email_local');
       return;
     }
 
@@ -464,7 +472,7 @@ export const AuthPage: React.FC = () => {
     const result = await sendVerificationCodeOtp(cleanEmail, generatedOtp);
 
     if (!result.success) {
-      completeLocalRegistration(cleanEmail, 'email_local');
+      await completeLocalRegistration(cleanEmail, 'email_local');
       return;
     }
 
@@ -475,7 +483,7 @@ export const AuthPage: React.FC = () => {
     setTimeout(() => setSuccessToast(null), 3000);
   };
 
-  const handleVerifyAndRegister = () => {
+  const handleVerifyAndRegister = async () => {
     if (enteredCode.trim().length !== 6) {
       setCodeError('Введите полный 6-значный код безопасности.');
       return;
@@ -486,7 +494,13 @@ export const AuthPage: React.FC = () => {
     }
 
     const cleanEmail = regEmail.trim().toLowerCase();
-    completeLocalRegistration(cleanEmail, 'email_otp');
+    setCodeError(null);
+    setIsSendingCode(true);
+    try {
+      await completeLocalRegistration(cleanEmail, 'email_otp');
+    } finally {
+      setIsSendingCode(false);
+    }
   };
 
   // Password Recovery Handlers
@@ -1366,11 +1380,15 @@ export const AuthPage: React.FC = () => {
             <button
               type="button"
               onClick={handleVerifyAndRegister}
-              disabled={enteredCode.length !== 6}
+              disabled={enteredCode.length !== 6 || isSendingCode}
               className="w-full py-3 bg-purple-700 hover:bg-purple-800 disabled:opacity-40 text-white rounded-2xl text-xs font-black shadow-lg shadow-purple-500/25 flex items-center justify-center gap-1.5 active:scale-98 transition-all"
             >
-              <CheckCircle2 size={15} />
-              <span>Подтвердить и войти</span>
+              {isSendingCode ? (
+                <Loader2 size={15} className="animate-spin" />
+              ) : (
+                <CheckCircle2 size={15} />
+              )}
+              <span>{isSendingCode ? 'Сохранение...' : 'Подтвердить и войти'}</span>
             </button>
 
             {/* Resend and back controls */}

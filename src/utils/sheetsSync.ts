@@ -64,28 +64,28 @@ export async function fetchRemoteReceipts(): Promise<Expense[]> {
 
   const itemsByReceipt: Record<string, ReceiptItem[]> = {};
   for (const row of items) {
-    const receiptId = String(row['ID_Чека'] ?? '');
+    const receiptId = String(row['ID_чека'] ?? row['ID_Чека'] ?? '');
     const item: ReceiptItem = {
-      id: String(row['ID_Позиции'] ?? crypto.randomUUID()),
-      name: String(row['Название_товара'] ?? ''),
+      id: String(row['ID_позиции'] ?? row['ID_Позиции'] ?? crypto.randomUUID()),
+      name: String(row['Название'] ?? row['Название_товара'] ?? ''),
       price: Number(row['Цена'] ?? 0),
       qty: Number(row['Количество'] ?? 1),
-      categoryId: String(row['Категория_ID'] ?? 'other'),
+      categoryId: String(row['Категория'] ?? row['Категория_ID'] ?? 'other'),
     };
     (itemsByReceipt[receiptId] ??= []).push(item);
   }
 
   return receipts.map((row) => {
-    const id = String(row['ID_Чека'] ?? '');
+    const id = String(row['ID'] ?? row['ID_Чека'] ?? '');
     return {
       id,
       merchant: String(row['Магазин'] ?? ''),
       date: String(row['Дата'] ?? ''),
-      total: Number(row['Сумма_итого'] ?? 0),
+      total: Number(row['Общая_сумма'] ?? row['Сумма_итого'] ?? 0),
       fiscalNumber: row['Номер_чека_OCR'] ? String(row['Номер_чека_OCR']) : undefined,
       imageRef: row['Фото_ref'] ? String(row['Фото_ref']) : undefined,
       source: (row['Источник'] === 'vision' ? 'vision' : 'manual') as ExpenseSource,
-      memberId: row['Персональный_ID'] ? String(row['Персональный_ID']) : undefined,
+      memberId: row['Пользователь_ID'] ? String(row['Пользователь_ID']) : (row['Персональный_ID'] ? String(row['Персональный_ID']) : undefined),
       memberName: row['Член_семьи'] ? String(row['Член_семьи']) : undefined,
       items: itemsByReceipt[id] ?? [],
     };
@@ -99,7 +99,7 @@ export async function fetchRemoteBudgets(): Promise<MonthlyBudget[]> {
     const month = String(row['Месяц'] ?? '');
     let categoryLimits: CategoryBudget[] = [];
     try {
-      const parsed = JSON.parse(String(row['Лимиты_по_категориям'] ?? '[]'));
+      const parsed = JSON.parse(String(row['Лимиты_категорий_JSON'] ?? row['Лимиты_по_категориям'] ?? '[]'));
       if (Array.isArray(parsed)) categoryLimits = parsed;
     } catch {
       // ignore

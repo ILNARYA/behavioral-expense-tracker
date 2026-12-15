@@ -1,36 +1,37 @@
 /**
  * ==============================================================================
- * Google Apps Script — Production Backend API для «Здоровье и Финансы (Семейный хаб)»
+ * Google Apps Script — Production Backend API для «Контроль Расходов»
+ * (Поведенческий трекер семейного бюджета)
  * ==============================================================================
- * 
+ *
  * ВОЗМОЖНОСТИ:
  * 1. Реальная отправка 6-значных кодов на Email (Яндекс, Gmail, Mail.ru) через MailApp.
- * 2. Реестр пользователей и защита от повторной регистрации (таблица «Пользователи_и_Семья»).
+ * 2. Реестр пользователей и защита от повторной регистрации (таблица «users»).
  * 3. Полная поддержка восстановления и смены пароля (action: 'resetPassword').
  * 4. Хранение секретов в «Свойствах скрипта» (PropertiesService):
  *    - SPREADSHEET_ID или SPREADSHEET_URL (ваша база данных)
  *    - GEMINI_API_KEY (API ключ нейросети Gemini)
- *    Это архитектурный стандарт: секреты хранятся на защищенных серверах Google,
- *    не раскрываются в браузере клиента и работают полностью без региональных блокировок!
+ *    Это архитектурный стандарт: секреты хранятся на защищённых серверах Google,
+ *    не раскрываются в браузере клиента и работают без региональных блокировок.
  * 5. Автоматическое создание всех листов и колонок в новой таблице.
- * 6. Нейросетевой шлюз к Gemini (gemini-4-hydrogen, gemini-3.8-flash, gemini-4-argon) с сохранением диалогов в лист «ИИ_Врач_Чат».
- * 7. Автоматический каскад и Exponential Backoff при HTTP 503 (высокая нагрузка на сервера Google).
- * 
+ * 6. Нейросетевой OCR-шлюз к Gemini для распознавания фото- и PDF-чеков.
+ * 7. Автоматический каскад моделей и Exponential Backoff при HTTP 503/429.
+ *
  * ИНСТРУКЦИЯ ПО ДОБАВЛЕНИЮ ПЕРЕМЕННЫХ (Свойств скрипта):
  * 1. В левом меню редактора Apps Script нажмите на значок шестерёнки ⚙️ «Настройки проекта» (Project Settings).
  * 2. Прокрутите страницу вниз до раздела «Свойства скрипта» (Script Properties).
  * 3. Нажмите «Добавить свойство скрипта» (Add script property) и введите:
- * 
+ *
  *    • ПЕРЕМЕННАЯ 1 (Google Таблица):
  *      Свойство (Property): SPREADSHEET_ID   (или SPREADSHEET_URL)
  *      Значение (Value): ID вашей таблицы (из URL) или полная ссылка https://docs.google.com/spreadsheets/d/...
- * 
+ *
  *    • ПЕРЕМЕННАЯ 2 (Ключ Gemini API):
  *      Свойство (Property): GEMINI_API_KEY
  *      Значение (Value): Ваш ключ из Google AI Studio (начинается с AIzaSy...)
- * 
+ *
  * 4. Нажмите «Сохранить свойства скрипта».
- * Теперь скрипт автоматически использует этот ключ для всех запросов ИИ-Врача и OCR чеков!
+ * Теперь скрипт автоматически использует этот ключ для OCR-распознавания чеков.
  */
 
 /**
@@ -93,7 +94,7 @@ function getSpreadsheet() {
  * ==============================================================================
  * ГЛАВНАЯ ФУНКЦИЯ ДЛЯ ОДНОКРАТНОЙ АВТОРИЗАЦИИ ВСЕХ ПРАВ (MailApp, UrlFetchApp, Sheets)
  * ==============================================================================
- * 
+ *
  * ИНСТРУКЦИЯ:
  * 1. В верхней панели редактора Google Apps Script в списке функций выберите:
  *    «authorizeAllPermissions»
@@ -109,14 +110,14 @@ function authorizeAllPermissions() {
   var userEmail = Session.getActiveUser().getEmail() || 'yamayev2010@yandex.ru';
   Logger.log('1. MailApp проверен для: ' + userEmail);
 
-  // 2. Авторизация UrlFetchApp (вызовы Gemini API для ИИ-Врача и OCR)
+  // 2. Авторизация UrlFetchApp (вызовы Gemini API для OCR чеков)
   var res = UrlFetchApp.fetch('https://generativelanguage.googleapis.com', { muteHttpExceptions: true });
   Logger.log('2. UrlFetchApp проверен, код ответа: ' + res.getResponseCode());
 
   // 3. Авторизация SpreadsheetApp (база данных)
   var ss = getSpreadsheet();
   initializeAllSheets(ss);
-  Logger.log('3. Google Таблица проверена и все листы (включая ИИ_Врач_Чат и Логи_и_Ошибки) созданы: ' + ss.getName());
+  Logger.log('3. Google Таблица проверена и все листы (users, чеки, бюджеты, логи) созданы: ' + ss.getName());
 
   Logger.log('--- ВСЕ РАЗРЕШЕНИЯ УСПЕШНО ПОЛУЧЕНЫ! Скрипт готов к работе. ---');
 }
@@ -148,12 +149,8 @@ function logErrorToSheet(module, errorDesc, userEmail, details) {
 }
 
 const SHEET_NAMES = {
-  USERS: 'Пользователи_и_Семья',
+  USERS: 'users',
   CODES: 'Коды_Верификации',
-  BIOMARKERS: 'Анализы_и_Биомаркеры',
-  EXPENSES: 'Медицинские_Расходы',
-  SCORES: 'Индекс_Здоровья_Сводка',
-  INVITES: 'Семейные_Инвайты',
   RECEIPTS: 'Расходы_Чеки',
   RECEIPT_ITEMS: 'Позиции_Чека',
   BUDGETS: 'Месячные_Бюджеты'
@@ -161,15 +158,11 @@ const SHEET_NAMES = {
 
 function resolveSheet(ss, key) {
   var nameMap = {
-    'users': ['Пользователи_и_Семья', 'users', 'Users'],
-    'expenses': ['Медицинские_Расходы', 'expenses', 'Expenses'],
-    'biomarkers': ['Анализы_и_Биомаркеры', 'biomarkers', 'Biomarkers'],
-    'scores': ['Индекс_Здоровья_Сводка', 'scores', 'Scores'],
-    'invites': ['Семейные_Инвайты', 'invites', 'Invites'],
-    'codes': ['Коды_Верификации', 'codes', 'Codes'],
-    'receipts': ['Расходы_Чеки', 'receipts', 'Receipts'],
-    'receipt_items': ['Позиции_Чека', 'receipt_items', 'ReceiptItems'],
-    'budgets': ['Месячные_Бюджеты', 'budgets', 'Budgets']
+    'users': ['users', 'Пользователи_и_Семья'],
+    'codes': ['Коды_Верификации', 'codes'],
+    'receipts': ['Расходы_Чеки', 'receipts'],
+    'receipt_items': ['Позиции_Чека', 'receipt_items'],
+    'budgets': ['Месячные_Бюджеты', 'budgets']
   };
   var candidates = nameMap[key] || [key];
   for (var i = 0; i < candidates.length; i++) {
@@ -197,36 +190,19 @@ function getOrCreateSheet(ss, name, headers) {
 function initializeAllSheets(ss) {
   getOrCreateSheet(ss, SHEET_NAMES.USERS, [
     'ID_Пользователя', 'Персональный_ID', 'Фамилия', 'Имя', 'Отчество', 'Роль_в_семье',
-    'Email', 'Год_рождения', 'Пол', 'Рост_см', 'Вес_кг', 'ИМТ', 'Группа_крови', 'Полис_ОМС', 'Дата_регистрации', 'Пароль'
+    'Email', 'Пароль_хэш', 'Дата_регистрации'
   ]);
   getOrCreateSheet(ss, SHEET_NAMES.CODES, [
     'Email', 'Код', 'Создан', 'Истекает', 'Статус', 'Назначение'
   ]);
-  getOrCreateSheet(ss, SHEET_NAMES.EXPENSES, [
-    'ID_Траты', 'Дата', 'Месяц', 'Персональный_ID', 'Член_семьи', 'Категория_расхода',
-    'Название_услуги_или_лекарства', 'Сумма_руб', 'Клиника_или_Врач', 'Специальность', 'Номер_чека_OCR'
-  ]);
-  getOrCreateSheet(ss, SHEET_NAMES.BIOMARKERS, [
-    'ID_Записи', 'Дата_анализа', 'Персональный_ID', 'Пациент', 'Категория', 'Биомаркер',
-    'Значение', 'Ед_изм', 'Норма_Мин', 'Норма_Макс', 'Статус_нормы', 'Клинический_комментарий'
-  ]);
-  getOrCreateSheet(ss, SHEET_NAMES.SCORES, [
-    'Месяц', 'Score', 'Дата_Расчета', 'Заметки', 'Семья'
-  ]);
-  getOrCreateSheet(ss, SHEET_NAMES.INVITES, [
-    'ID', 'Кому_ID', 'От_Кого_ID', 'Роль', 'Статус', 'Дата'
-  ]);
   getOrCreateSheet(ss, SHEET_NAMES.RECEIPTS, [
-    'ID_Чека', 'Дата', 'Месяц', 'Магазин', 'Сумма_итого', 'Источник', 'Номер_чека_OCR', 'Фото_ref', 'Персональный_ID', 'Член_семьи'
+    'ID', 'Дата', 'Магазин', 'Общая_сумма', 'Комментарий', 'Пользователь_ID'
   ]);
   getOrCreateSheet(ss, SHEET_NAMES.RECEIPT_ITEMS, [
-    'ID_Позиции', 'ID_Чека', 'Название_товара', 'Цена', 'Количество', 'Категория_ID'
+    'ID_позиции', 'ID_чека', 'Название', 'Цена', 'Количество', 'Категория'
   ]);
   getOrCreateSheet(ss, SHEET_NAMES.BUDGETS, [
-    'Месяц', 'Общий_лимит', 'Лимиты_по_категориям', 'Калибровано_из', 'Заметка', 'Обновлено'
-  ]);
-  getOrCreateSheet(ss, 'ИИ_Врач_Чат', [
-    'Email', 'Timestamp', 'Role', 'Message', 'Model', 'PatientContext'
+    'Месяц', 'Общий_лимит', 'Лимиты_категорий_JSON', 'Пользователь_ID'
   ]);
   getOrCreateSheet(ss, 'Логи_и_Ошибки', [
     'Дата_и_Время', 'Модуль', 'Тип', 'Описание_Ошибки', 'Email', 'Детали_Запроса'
@@ -311,9 +287,9 @@ function doGet(e) {
       }
     }
 
-    // 0.5. Мгновенный тест конкретной модели Gemini (GET ?action=testModel&model=gemini-4-hydrogen)
+    // 0.5. Мгновенный тест конкретной модели Gemini (GET ?action=testModel&model=gemini-2.5-flash)
     if (action === 'testModel') {
-      var testModelName = (e && e.parameter && e.parameter.model) || 'gemini-4-hydrogen';
+      var testModelName = (e && e.parameter && e.parameter.model) || 'gemini-2.5-flash';
       var testApiKey = getGeminiApiKey();
       if (!testApiKey) {
         return jsonResponse({ success: false, error: 'GEMINI_KEY_MISSING' });
@@ -328,8 +304,7 @@ function doGet(e) {
             contents: [{ parts: [{ text: 'Привет! Ответь одним словом: РАБОТАЕТ' }] }],
             generationConfig: {
               temperature: 0.2,
-              maxOutputTokens: 200,
-              thinkingConfig: { thinkingLevel: 'low' }
+              maxOutputTokens: 200
             }
           }),
           muteHttpExceptions: true
@@ -339,7 +314,7 @@ function doGet(e) {
         var tReply = '';
         try {
           var tParsed = JSON.parse(tText);
-          var tParts = tParsed?.candidates?.[0]?.content?.parts || [];
+          var tParts = (tParsed && tParsed.candidates && tParsed.candidates[0] && tParsed.candidates[0].content && tParsed.candidates[0].content.parts) || [];
           for (var pi = 0; pi < tParts.length; pi++) {
             if (tParts[pi].thought === true) continue;
             if (tParts[pi].text) tReply += tParts[pi].text;
@@ -477,8 +452,8 @@ function handleSendVerificationCode(ss, targetEmail, otpCode, userName, purpose)
 
   // Заголовок и текст письма в зависимости от назначения
   var isReset = (purpose === 'reset_password' || purpose === 'reset_pin' || purpose === 'pin_reset');
-  var subject = isReset 
-    ? 'Код сброса доступа (PIN / пароль): ' + code + ' — Контроль Расходов' 
+  var subject = isReset
+    ? 'Код сброса доступа (PIN / пароль): ' + code + ' — Контроль Расходов'
     : 'Код подтверждения: ' + code + ' — Контроль Расходов';
 
   var purposeDesc = isReset
@@ -486,14 +461,14 @@ function handleSendVerificationCode(ss, targetEmail, otpCode, userName, purpose)
     : 'Вы указали этот адрес электронной почты для регистрации личного кабинета.';
 
   var greeting = userName ? 'Здравствуйте, ' + userName + '!' : 'Здравствуйте!';
-  var htmlBody = 
+  var htmlBody =
     '<div style="font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif; max-width: 480px; margin: 0 auto; padding: 24px; border: 1px solid #e9d5ff; border-radius: 20px; background-color: #ffffff; color: #1e1b4b;">' +
       '<div style="text-align: center; margin-bottom: 24px;">' +
         '<div style="width: 48px; height: 48px; margin: 0 auto 12px; background: #7c3aed; border-radius: 14px; display: flex; align-items: center; justify-content: center; color: #ffffff; font-size: 24px; font-weight: bold; line-height: 48px;">' +
-          '❤' +
+          '🧾' +
         '</div>' +
         '<h2 style="color: #7c3aed; margin: 0; font-size: 22px; font-weight: 800;">Контроль Расходов</h2>' +
-        '<p style="color: #64748b; font-size: 13px; margin: 4px 0 0;">Семейный трекер бюджета</p>' +
+        '<p style="color: #64748b; font-size: 13px; margin: 4px 0 0;">Поведенческий трекер семейного бюджета</p>' +
       '</div>' +
       '<p style="font-size: 14px; color: #334155; line-height: 1.5; margin-bottom: 16px;">' +
         greeting + ' ' + purposeDesc +
@@ -513,7 +488,7 @@ function handleSendVerificationCode(ss, targetEmail, otpCode, userName, purpose)
       '</p>' +
       '<hr style="border: none; border-top: 1px solid #f1f5f9; margin: 24px 0 16px;" />' +
       '<p style="font-size: 11px; color: #94a3b8; text-align: center; margin: 0;">' +
-        'Безопасность данных · 152-ФЗ · AES-256 GCM' +
+        'Безопасность данных · AES-256 GCM' +
       '</p>' +
     '</div>';
 
@@ -557,12 +532,13 @@ function handleResetPassword(ss, targetEmail, newPassword) {
   var emailIndex = headers.indexOf('email');
   if (emailIndex === -1) emailIndex = 6;
 
-  var passwordIndex = headers.indexOf('пароль');
+  var passwordIndex = headers.indexOf('пароль_хэш');
+  if (passwordIndex === -1) passwordIndex = headers.indexOf('пароль');
   if (passwordIndex === -1) passwordIndex = headers.indexOf('password');
   if (passwordIndex === -1) {
-    // Добавим колонку «Пароль», если её ещё нет
+    // Добавим колонку «Пароль_хэш», если её ещё нет
     passwordIndex = headers.length;
-    userSheet.getRange(1, passwordIndex + 1).setValue('Пароль');
+    userSheet.getRange(1, passwordIndex + 1).setValue('Пароль_хэш');
   }
 
   var updated = false;
@@ -621,7 +597,7 @@ function handleDeleteUser(ss, targetEmail) {
 
 /**
  * Сохраняет позиционный чек в две вкладки: «Расходы_Чеки» и «Позиции_Чека».
- * Повторная синхронизация того же ID_Чека пропускается (дедупликация).
+ * Повторная синхронизация того же ID чека пропускается (дедупликация).
  */
 function handleSyncReceipt(ss, payload) {
   var receipt = payload.receipt || {};
@@ -629,13 +605,12 @@ function handleSyncReceipt(ss, payload) {
     ? payload.items
     : (Array.isArray(receipt.items) ? receipt.items : []);
   var receiptId = receipt.id || makeId('rec');
-  var month = receipt.month || (receipt.date ? String(receipt.date).slice(0, 7) : '');
 
   var receiptSheet = resolveSheet(ss, 'receipts');
   var data = receiptSheet.getDataRange().getValues();
   if (data.length > 1) {
     var headers = data[0].map(function (h) { return h ? h.toString().trim().replace(/^\ufeff/, '') : ''; });
-    var idCol = headers.indexOf('ID_Чека');
+    var idCol = headers.indexOf('ID');
     if (idCol === -1) idCol = 0;
     for (var r = 1; r < data.length; r++) {
       if ((data[r][idCol] || '').toString() === receiptId) {
@@ -645,28 +620,24 @@ function handleSyncReceipt(ss, payload) {
   }
 
   appendRecordToSheet(receiptSheet, {
-    'ID_Чека': receiptId,
+    'ID': receiptId,
     'Дата': receipt.date || '',
-    'Месяц': month,
     'Магазин': receipt.merchant || '',
-    'Сумма_итого': receipt.total || 0,
-    'Источник': receipt.source || 'manual',
-    'Номер_чека_OCR': receipt.fiscalNumber || '',
-    'Фото_ref': receipt.imageRef || '',
-    'Персональный_ID': receipt.memberId || receipt.personalId || '',
-    'Член_семьи': receipt.memberName || ''
+    'Общая_сумма': receipt.total || 0,
+    'Комментарий': receipt.comment || receipt.note || '',
+    'Пользователь_ID': receipt.memberId || receipt.personalId || receipt.userId || payload.userId || ''
   });
 
   var itemSheet = resolveSheet(ss, 'receipt_items');
   for (var i = 0; i < items.length; i++) {
     var it = items[i] || {};
     appendRecordToSheet(itemSheet, {
-      'ID_Позиции': it.id || makeId('item'),
-      'ID_Чека': receiptId,
-      'Название_товара': it.name || '',
+      'ID_позиции': it.id || makeId('item'),
+      'ID_чека': receiptId,
+      'Название': it.name || '',
       'Цена': it.price || 0,
       'Количество': it.qty || it.quantity || 1,
-      'Категория_ID': it.categoryId || 'other'
+      'Категория': it.categoryId || it.category || 'other'
     });
   }
 
@@ -675,7 +646,7 @@ function handleSyncReceipt(ss, payload) {
 
 /**
  * Сохраняет/обновляет месячный бюджет во вкладке «Месячные_Бюджеты» (ключ — Месяц).
- * Лимиты по категориям хранятся JSON-строкой в колонке «Лимиты_по_категориям».
+ * Лимиты по категориям хранятся JSON-строкой в колонке «Лимиты_категорий_JSON».
  */
 function handleSaveBudget(ss, payload) {
   var budget = payload.budget || {};
@@ -695,9 +666,7 @@ function handleSaveBudget(ss, payload) {
     month,
     budget.totalLimit || 0,
     categoryJson,
-    budget.calibratedFrom || '',
-    budget.calibrationNote || '',
-    budget.updatedAt || new Date().toISOString()
+    budget.userId || budget.memberId || ''
   ];
 
   var updated = false;
@@ -745,8 +714,6 @@ function doPost(e) {
 
     // 3. ВЕРИФИКАЦИЯ КОДА И СОХРАНЕНИЕ ПОЛЬЗОВАТЕЛЯ
     if (action === 'verifyAndRegister') {
-      var verifyEmail = (payload.email || '').trim().toLowerCase();
-      var code = (payload.code || '').trim();
       var recordData = payload.data || payload.profile || {};
 
       var uSheet = resolveSheet(ss, 'users');
@@ -754,7 +721,7 @@ function doPost(e) {
 
       return jsonResponse({
         success: true,
-        message: 'Пользователь успешно сохранен в базе данных',
+        message: 'Пользователь успешно сохранён в базе данных',
         user: recordData
       });
     }
@@ -764,50 +731,17 @@ function doPost(e) {
       return handleDeleteUser(ss, payload.email);
     }
 
-    // 5. НЕЙРОСЕТЕВОЙ КЛИНИЧЕСКИЙ ШЛЮЗ GEMINI API (РАБОТАЕТ БЕЗ РЕГИОНАЛЬНЫХ БЛОКИРОВОК)
-    if (action === 'geminiChat' || action === 'aiDoctor') {
-      return handleGeminiChat(payload);
-    }
-
+    // 5. НЕЙРОСЕТЕВОЙ OCR-ШЛЮЗ GEMINI API ДЛЯ ФОТО И PDF-ЧЕКОВ
     if (action === 'geminiVision' || action === 'ocrReceipt') {
       return handleGeminiVision(payload);
     }
 
-    // 5.5. ЗАГРУЗКА ИСТОРИИ ЧАТА ИИ-ВРАЧА
-    if (action === 'loadChatHistory') {
-      var chatEmail = (payload.email || '').trim().toLowerCase();
-      if (!chatEmail) {
-        return jsonResponse({ success: false, error: 'EMAIL_REQUIRED' });
-      }
-      var chatSheet = ss.getSheetByName('ИИ_Врач_Чат');
-      if (!chatSheet) {
-        return jsonResponse({ success: true, messages: [] });
-      }
-      var chatData = chatSheet.getDataRange().getValues();
-      var chatMessages = [];
-      for (var ci = 1; ci < chatData.length; ci++) {
-        if ((chatData[ci][0] || '').toString().toLowerCase().trim() === chatEmail) {
-          chatMessages.push({
-            timestamp: (chatData[ci][1] || '').toString(),
-            role: (chatData[ci][2] || '').toString(),
-            text: (chatData[ci][3] || '').toString(),
-            model: (chatData[ci][4] || '').toString()
-          });
-        }
-      }
-      // Возвращаем последние 40 сообщений
-      return jsonResponse({
-        success: true,
-        messages: chatMessages.slice(-40)
-      });
-    }
-
-    // 5.6. СИНХРОНИЗАЦИЯ ПОЗИЦИОННОГО ЧЕКА (Расходы_Чеки + Позиции_Чека)
+    // 6. СИНХРОНИЗАЦИЯ ПОЗИЦИОННОГО ЧЕКА (Расходы_Чеки + Позиции_Чека)
     if (action === 'syncReceipt') {
       return handleSyncReceipt(ss, payload);
     }
 
-    // 5.7. СОХРАНЕНИЕ МЕСЯЧНОГО БЮДЖЕТА (Месячные_Бюджеты)
+    // 7. СОХРАНЕНИЕ МЕСЯЧНОГО БЮДЖЕТА (Месячные_Бюджеты)
     if (action === 'saveBudget' || action === 'saveBudgets') {
       if (Array.isArray(payload.budgets)) {
         for (var bi = 0; bi < payload.budgets.length; bi++) {
@@ -818,8 +752,8 @@ function doPost(e) {
       return handleSaveBudget(ss, payload);
     }
 
-    // 6. ОБЫЧНОЕ ДОБАВЛЕНИЕ ЗАПИСИ (expenses, biomarkers, users)
-    var targetTable = payload.table || 'expenses';
+    // 8. ОБЫЧНОЕ ДОБАВЛЕНИЕ ЗАПИСИ В УКАЗАННУЮ ТАБЛИЦУ (по умолчанию — users)
+    var targetTable = payload.table || 'users';
     var sheetToAppend = resolveSheet(ss, targetTable);
     if (payload.data) {
       appendRecordToSheet(sheetToAppend, payload.data);
@@ -832,255 +766,63 @@ function doPost(e) {
   }
 }
 
-function handleGeminiChat(payload) {
-  var userPrompt = payload.prompt || payload.text || '';
-  var passedSystemInstruction = payload.systemInstruction || '';
-  var userEmail = (payload.email || '').trim().toLowerCase();
+/**
+ * Финансовый OCR-промпт: разбор бумажных и электронных (PDF) чеков.
+ * Возвращает строгий JSON с датой, магазином и позициями (categoryId из справочника).
+ */
+function buildVisionPrompt(userPrompt) {
+  if (userPrompt) return userPrompt;
 
-  // Приоритетно берем GEMINI_API_KEY из «Свойств скрипта» (Project Settings), затем из payload
-  var apiKey = getGeminiApiKey(payload.apiKey);
+  var categories = [
+    'groceries (Продукты)',
+    'utilities (Коммуналка/Связь)',
+    'transport (Транспорт)',
+    'household (Дом/Хозтовары)',
+    'junkfood (Снеки/Сладости)',
+    'fastfood (Фастфуд)',
+    'snacks (Перекусы)',
+    'trinkets (Мелочи/Сувениры)',
+    'coffee (Кофе)',
+    'alcohol (Алкоголь)',
+    'other (Другое)'
+  ].join(', ');
 
-  if (!apiKey) {
-    return jsonResponse({
-      success: false,
-      error: 'GEMINI_KEY_MISSING',
-      message: 'API ключ Gemini не найден. Добавьте свойство GEMINI_API_KEY в Настройках проекта (Project Settings -> Script Properties) Google Apps Script.'
-    });
-  }
-
-  // ======= ВЫСОКОКВАЛИФИЦИРОВАННЫЙ МЕДИЦИНСКИЙ СИСТЕМНЫЙ ПРОМПТ =======
-  var MEDICAL_SYSTEM_PROMPT = 'Ты — ведущий ИИ-Врач Терапевт и эксперт доказательной превентивной медицины семейного медицинского хаба «Здоровье & Финансы».\n\n'
-    + '## Твоя цель:\n'
-    + 'Предоставить исчерпывающую, научно обоснованную, структурированную и персонализированную консультацию по лабораторному и инструментальному мониторингу здоровья.\n'
-    + 'Никогда не отвечай короткими поверхностными шаблонами! Твой ответ должен быть детальным, глубоким, понятным человеку без медицинского образования и практико-ориентированным.\n\n'
-    + '## Клинический профиль пациента (учитывай в каждом рассуждении):\n'
-    + '- Возраст: 29 лет (молодой взрослый, пик метаболической и физической активности)\n'
-    + '- Пол: Мужской\n'
-    + '- Антропометрия: рост 189 см, вес 83 кг, Индекс Массы Тела (ИМТ) = 23.2 кг/м² (здоровая физиологическая норма)\n'
-    + '- Группа крови: B(III) Rh+\n\n'
-    + '## Золотой стандарт чекапа для мужчин 25–35 лет (клинический базис):\n'
-    + '1. **Базовый ежегодный лабораторный минимум (1 раз в год):**\n'
-    + '   • Клинический анализ крови (ОАК) с лейкоцитарной формулой и СОЭ — маркер скрытых воспалений, латентных инфекций, анемического синдрома, аллергизации и состояния иммунитета.\n'
-    + '   • Биохимический анализ крови: печеночные маркеры (АЛТ, АСТ, билирубин общий и прямой), почечные пробы (креатинин с расчетом скорости клубочковой фильтрации СКФ, мочевина), обмен пуринов (мочевая кислота — скрининг ранней гиперурикемии и подагры).\n'
-    + '   • Липидограмма развернутая: общий холестерин, ЛПВП, ЛПНП, триглицериды, индекс атерогенности — критически важный ранний скрининг сосудистых рисков и скрытого атеросклероза у мужчин до 35 лет.\n'
-    + '   • Углеводный обмен: глюкоза плазмы натощак + гликированный гемоглобин (HbA1c) — надежное исключение скрытой инсулинорезистентности и преддиабета.\n'
-    + '   • Скрытые тканевые дефициты: витамин D (25-OH D3) и сывороточный ферритин (оценка депо железа, даже при нормальном гемоглобине).\n'
-    + '   • Общий анализ мочи (ОАМ) с микроскопией осадка — фильтрационная способность почек и урологический статус.\n\n'
-    + '2. **Инструментальный аппаратный скрининг:**\n'
-    + '   • Флюорография или низкодозная КТ органов грудной клетки — строго ежегодно (1 раз в год).\n'
-    + '   • ЭКГ покоя в 12 отведениях — 1 раз в 1–2 года (при отсутствии кардиологических жалоб и интенсивных спортивных сверхнагрузок).\n'
-    + '   • УЗИ органов брюшной полости и почек — 1 раз в 2–3 года (проверка желчеоттока, паренхимы печени, поджелудочной железы и структуры почек).\n\n'
-    + '3. **Разделение: когда сдавать подробный развернутый чекап, а когда минимальный:**\n'
-    + '   • **Подробный (развернутый) чекап**: проводится 1 раз в год планово. Также показан перед началом активных силовых программ, при резком изменении веса или при планировании пополнения в семье.\n'
-    + '   • **Минимальный (экспресс-контроль)**: каждые 6 месяцев или целевым курсом (например: только ферритин и витамин D через 3 месяца приема нутрицевтиков; либо ОАК через 10-14 дней после перенесенной респираторной вирусной инфекции).\n\n'
-    + '4. **Правила подготовки и тактика при выявлении отклонений:**\n'
-    + '   • Подготовка: строго натощак (8–12 часов голодания, вода без газа разрешена). За 24 часа исключить алкоголь, жирную пищу, интенсивные физические нагрузки и тепловые процедуры (баня/сауна).\n'
-    + '   • Тактика при отклонениях: при умеренных функциональных отклонениях (например, незначительно повышен билирубин или холестерин) — контрольная пересдача через 2–4 недели после коррекции диеты/режима. При медикаментозной терапии — контрольный забор через 2–3 месяца.\n\n'
-    + '## Оформление ответа:\n'
-    + '- Используй четкие структурированные заголовки, списки (•), нумерацию и полужирный шрифт.\n'
-    + '- Объясняй логику: зачем конкретный анализ нужен мужчине в 29 лет с нормальным ИМТ 23.2.\n'
-    + '- В конце КАЖДОГО ответа обязательно добавляй медицинский дисклеймер:\n'
-    + '  «⚕️ Данная консультация носит информационный характер и не заменяет очный визит к врачу. Для постановки диагноза обратитесь к профильному специалисту.»\n';
-
-  var fullSystemPrompt = MEDICAL_SYSTEM_PROMPT;
-  if (passedSystemInstruction) {
-    fullSystemPrompt += '\n## Контекст пациента (из приложения):\n' + passedSystemInstruction;
-  }
-
-  // ======= ЗАГРУЗКА ИСТОРИИ ЧАТА ИЗ GOOGLE SHEETS (ЕДИНЫЙ РЕЕСТР С ИНДЕКСОМ EMAIL) =======
-  var chatHistory = [];
-  if (userEmail) {
-    try {
-      var ss = getSpreadsheet();
-      var chatSheetName = 'ИИ_Врач_Чат';
-      var chatSheet = ss.getSheetByName(chatSheetName);
-      if (!chatSheet) {
-        chatSheet = ss.insertSheet(chatSheetName);
-        chatSheet.appendRow(['Email', 'Timestamp', 'Role', 'Message', 'Model', 'PatientContext']);
-        var hdr = chatSheet.getRange(1, 1, 1, 6);
-        hdr.setFontWeight('bold');
-        hdr.setBackground('#f3e8ff');
-        hdr.setFontColor('#581c87');
-      }
-      var allData = chatSheet.getDataRange().getValues();
-      if (allData.length > 1) {
-        var userRows = [];
-        for (var r = 1; r < allData.length; r++) {
-          if ((allData[r][0] || '').toString().toLowerCase().trim() === userEmail) {
-            userRows.push({
-              role: (allData[r][2] || '').toString().toLowerCase() === 'user' ? 'user' : 'model',
-              text: (allData[r][3] || '').toString()
-            });
-          }
-        }
-        chatHistory = userRows.slice(-20);
-      }
-    } catch (histErr) {
-      Logger.log('Chat history load notice: ' + histErr);
-    }
-  }
-
-  // ======= ФОРМИРОВАНИЕ ДИАЛОГА С ЧЕРЕДОВАНИЕМ РОЛЕЙ =======
-  var contents = [];
-  for (var h = 0; h < chatHistory.length; h++) {
-    var r = chatHistory[h].role;
-    if (contents.length === 0 || contents[contents.length - 1].role !== r) {
-      contents.push({
-        role: r,
-        parts: [{ text: chatHistory[h].text }]
-      });
-    }
-  }
-  if (contents.length > 0 && contents[contents.length - 1].role === 'user') {
-    contents.pop();
-  }
-  contents.push({ role: 'user', parts: [{ text: userPrompt }] });
-
-  // ======= КАСКАД МОДЕЛЕЙ GOOGLE AI STUDIO (LATE 2026) С EXPONENTIAL BACKOFF =======
-  // 1. gemini-4-hydrogen (ноябрь 2026 — сверхбыстрый мультимодальный флагман Gemini 4)
-  // 2. gemini-3.8-flash (сентябрь 2026 — скоростная Flash-модель)
-  // 3. gemini-4-argon (октябрь 2026 — углубленное клиническое рассуждение)
-  var requestedModel = (payload.model || '').trim();
-  var defaultModels = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-4-argon'];
-  var models = requestedModel
-    ? [requestedModel].concat(defaultModels.filter(function(m){ return m !== requestedModel; }))
-    : defaultModels;
-
-  var lastError = '';
-  var successfulReply = '';
-  var usedModel = '';
-
-  for (var m = 0; m < models.length; m++) {
-    var modelName = models[m];
-    var url = 'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent?key=' + apiKey;
-
-    var body = {
-      systemInstruction: {
-        parts: [{ text: fullSystemPrompt }]
-      },
-      contents: contents,
-      generationConfig: {
-        temperature: 0.4,
-        topP: 0.95,
-        maxOutputTokens: 2500,
-        thinkingConfig: {
-          thinkingLevel: 'low'
-        }
-      }
-    };
-
-    var maxAttempts = 2; // При временном 503 делаем повтор с паузой
-    for (var attempt = 1; attempt <= maxAttempts; attempt++) {
-      try {
-        var options = {
-          method: 'post',
-          contentType: 'application/json',
-          payload: JSON.stringify(body),
-          muteHttpExceptions: true
-        };
-
-        var res = UrlFetchApp.fetch(url, options);
-        var code = res.getResponseCode();
-        var responseText = res.getContentText();
-
-        if (code >= 200 && code < 300) {
-          var parsed = JSON.parse(responseText);
-          var reply = '';
-          if (parsed && parsed.candidates && parsed.candidates[0] && parsed.candidates[0].content && parsed.candidates[0].content.parts) {
-            var parts = parsed.candidates[0].content.parts;
-            for (var p = 0; p < parts.length; p++) {
-              if (parts[p].thought === true) continue;
-              if (parts[p].text) reply += parts[p].text;
-            }
-          }
-
-          if (reply && reply.trim()) {
-            successfulReply = reply.trim();
-            usedModel = modelName;
-            break;
-          } else {
-            lastError = 'Пустой ответ от модели ' + modelName;
-          }
-        } else if (code === 503 || code === 429) {
-          // Временный всплеск нагрузки на серверах Google — делаем Exponential Backoff
-          lastError = 'HTTP ' + code + ' (' + modelName + '): временный всплеск нагрузки на серверах Google (попытка ' + attempt + '/' + maxAttempts + ')';
-          Logger.log(lastError);
-          if (attempt < maxAttempts) {
-            Utilities.sleep(1500 * attempt);
-          }
-        } else {
-          lastError = 'HTTP ' + code + ' (' + modelName + '): ' + responseText;
-          break; // При ошибках 400/404 переходим к следующей модели
-        }
-      } catch (e) {
-        lastError = 'Exception (' + modelName + '): ' + e.toString();
-        break;
-      }
-    }
-
-    if (successfulReply) {
-      break; // Успешно получили ответ!
-    }
-  }
-
-  // ======= СОХРАНЕНИЕ В ИСТОРИЮ ЧАТА В GOOGLE ТАБЛИЦУ =======
-  if (successfulReply) {
-    if (userEmail) {
-      try {
-        var ss2 = getSpreadsheet();
-        var saveSheet = ss2.getSheetByName('ИИ_Врач_Чат');
-        if (saveSheet) {
-          var now = new Date().toISOString();
-          saveSheet.appendRow([userEmail, now, 'user', userPrompt, '', '']);
-          saveSheet.appendRow([userEmail, now, 'model', successfulReply, usedModel, passedSystemInstruction.substring(0, 500)]);
-        }
-      } catch (saveErr) {
-        Logger.log('Chat save notice: ' + saveErr);
-      }
-    }
-
-    return jsonResponse({
-      success: true,
-      model: usedModel,
-      text: successfulReply
-    });
-  }
-
-  // Ошибка отсутствия прав UrlFetchApp
-  if (lastError.indexOf('UrlFetchApp') !== -1 || lastError.indexOf('external_request') !== -1) {
-    var authMsg = 'В Google Apps Script не подтверждены права на внешние запросы к Gemini (UrlFetchApp). Выберите функцию "authorizeAllPermissions" в редакторе скрипта и нажмите "Выполнить" (Run ▶).';
-    logErrorToSheet('GeminiChat', 'Отсутствует разрешение UrlFetchApp', userEmail, authMsg);
-    return jsonResponse({
-      success: false,
-      error: 'URLFETCH_NOT_AUTHORIZED',
-      message: authMsg
-    });
-  }
-
-  logErrorToSheet('GeminiChat', lastError, userEmail, userPrompt.substring(0, 100));
-
-  return jsonResponse({
-    success: false,
-    error: 'GEMINI_FAILED',
-    message: 'Ошибка при вызове Gemini API: ' + lastError
-  });
+  return [
+    'Ты — финансовый OCR-ассистент. Разбирай и бумажные кассовые чеки, и электронные банковские PDF-квитанции (Сбер, Т-Банк, Озон, ОФД, выписки по карте).',
+    'Верни ТОЛЬКО валидный JSON без markdown-разметки и пояснений, строго по схеме:',
+    '{',
+    '  "merchant": "Название магазина, продавца или получателя",',
+    '  "date": "YYYY-MM-DD",',
+    '  "total": 123.45,',
+    '  "fiscalNumber": "ФД/ФП, номер чека или номер операции, либо пустая строка",',
+    '  "items": [',
+    '    { "name": "Название товара/позиции или описание операции", "price": 12.34, "quantity": 1, "categoryId": "groceries" }',
+    '  ]',
+    '}',
+    'Правила:',
+    '1. Разбей чек на отдельные позиции. Сумма всех позиций (price × quantity) должна быть близка к total.',
+    '2. Для банковской PDF-выписки: если позиций нет, создай одну позицию с суммой перевода/покупки, названием получателя и categoryId по смыслу операции.',
+    '3. Для каждой позиции выбери categoryId СТРОГО из списка: ' + categories + '.',
+    '4. Ориентиры: продукты (молоко, хлеб, мясо, овощи, супермаркеты) → groceries; коммуналка/связь → utilities; транспорт/такси/бензин → transport; бытовая химия/посуда → household; чипсы/газировка/сладости → junkfood; бургеры/пицца/шаурма → fastfood; орешки/батончики/печенье → snacks; сувениры/игрушки/аксессуары → trinkets; кофе на вынос → coffee; алкоголь → alcohol; не уверен → other.',
+    '5. Дату приводи к YYYY-MM-DD. Если распознать не удалось — оставь пустую строку.',
+    '6. Никакого текста вне JSON.'
+  ].join('\n');
 }
 
 function handleGeminiVision(payload) {
   var imageBase64 = payload.image || payload.data || payload.base64 || '';
   var mimeType = payload.mimeType || 'image/jpeg';
-  var prompt = payload.prompt ||
-    'Распознай кассовый чек или банковскую PDF-квитанцию на русском языке. Верни JSON с магазином/получателем, датой, суммой и списком позиций с категориями.';
+  var prompt = buildVisionPrompt(payload.prompt);
 
-  // Принимаем фото (image/*) и электронные чеки (application/pdf). Прочее — явно отклоняем,
-  // чтобы не слать в Gemini неподдерживаемый inline_data.
+  // Принимаем фото (image/jpeg, image/png, image/webp и прочие image/*)
+  // и электронные чеки (application/pdf). Прочее — явно отклоняем.
   var isImage = mimeType.indexOf('image/') === 0;
   var isPdf = mimeType === 'application/pdf';
   if (!isImage && !isPdf) {
     return jsonResponse({
       success: false,
       error: 'UNSUPPORTED_MIME',
-      message: 'Поддерживаются только изображения (image/*) и PDF (application/pdf), получено: ' + mimeType
+      message: 'Поддерживаются только изображения (image/jpeg, image/png, image/webp) и PDF (application/pdf), получено: ' + mimeType
     });
   }
 
@@ -1093,7 +835,7 @@ function handleGeminiVision(payload) {
     });
   }
 
-  var models = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-4-argon'];
+  var models = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'];
   var lastError = '';
 
   for (var m = 0; m < models.length; m++) {
@@ -1102,10 +844,7 @@ function handleGeminiVision(payload) {
     var generationConfig = {
       temperature: 0.1,
       maxOutputTokens: 4096,
-      responseMimeType: payload.responseMimeType || 'application/json',
-      thinkingConfig: {
-        thinkingLevel: 'low'
-      }
+      responseMimeType: payload.responseMimeType || 'application/json'
     };
     if (payload.responseSchema) {
       generationConfig.responseSchema = payload.responseSchema;

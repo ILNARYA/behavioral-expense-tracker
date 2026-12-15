@@ -65,13 +65,7 @@ export interface RemoteUserRecord {
   Отчество?: string;
   Роль_в_семье?: string;
   Email?: string;
-  Год_рождения?: number | string;
-  Пол?: string;
-  Рост_см?: number | string;
-  Вес_кг?: number | string;
-  ИМТ?: number | string;
-  Группа_крови?: string;
-  Полис_ОМС?: string;
+  Пароль_хэш?: string;
   Дата_регистрации?: string;
   [key: string]: any;
 }
@@ -164,6 +158,7 @@ export async function appendUserToRemoteSheet(user: {
         'Отчество': user.middleName || '',
         'Роль_в_семье': roleLabels[user.familyRole || ''] || user.familyRole || 'Глава семьи',
         'Email': user.email.toLowerCase().trim(),
+        'Пароль_хэш': user.password || '',
         'Дата_регистрации': new Date().toISOString(),
       },
       profile: {
