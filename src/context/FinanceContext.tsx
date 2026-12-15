@@ -249,7 +249,7 @@ export const FinanceProvider: FC<{ children: ReactNode }> = ({ children }) => {
     );
     const cloudReceipt: Expense = {
       ...expense,
-      memberId: localMember?.personalId || localMember?.id || expense.memberId,
+      memberId: localMember?.personalId || localMember?.id || userProfile.personalId || expense.memberId,
     };
 
     try {
@@ -565,7 +565,7 @@ export const FinanceProvider: FC<{ children: ReactNode }> = ({ children }) => {
           );
           const cloudReceipt: Expense = {
             ...expense,
-            memberId: localMember?.personalId || localMember?.id || expense.memberId,
+            memberId: localMember?.personalId || localMember?.id || userProfile.personalId || expense.memberId,
           };
           const res = await syncReceiptToSheets(cloudReceipt);
           if (res.success) {

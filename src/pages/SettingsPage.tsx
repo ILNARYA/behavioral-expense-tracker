@@ -249,6 +249,7 @@ const SettingsPage: React.FC = () => {
   const [syncing, setSyncing] = useState(false);
   const [syncSuccess, setSyncSuccess] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const [syncStatus, setSyncStatus] = useState<{ kind: 'loading' | 'success' | 'error'; text: string } | null>(null);
 
   const monthExpenses = expenses.filter((expense) => expense.date?.startsWith(currentMonthKey));
   const monthSpent = monthExpenses.reduce((sum, expense) => sum + expense.total, 0);
@@ -271,9 +272,12 @@ const SettingsPage: React.FC = () => {
     );
   };
 
+  const nowTime = () => new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+
   const handleSyncNow = async () => {
     setSyncing(true);
     setSyncSuccess(false);
+    setSyncStatus({ kind: 'loading', text: '⏳ Идёт синхронизация с Google Таблицей...' });
     const [familyOk, financeResult] = await Promise.all([
       syncWithGoogleSheets(),
       syncFinanceWithCloud({ push: false }),
@@ -281,11 +285,13 @@ const SettingsPage: React.FC = () => {
     setSyncing(false);
     if (financeResult.success) {
       setSyncSuccess(true);
-      setMessage(
-        `Связь установлена. Загружено ${financeResult.loadedReceipts} чеков, ${financeResult.loadedItems} позиций, ${financeResult.loadedBudgets} бюджетов.`,
-      );
+      const text = `Связь установлена. Загружено ${financeResult.loadedReceipts} чеков, ${financeResult.loadedItems} позиций, ${financeResult.loadedBudgets} бюджетов.`;
+      setMessage(text);
+      setSyncStatus({ kind: 'success', text });
     } else {
-      setMessage(`Не удалось загрузить данные: ${financeResult.error || 'ошибка связи'}${familyOk ? '' : ' (проверьте URL Apps Script)'}`);
+      const text = `Не удалось загрузить данные: ${financeResult.error || 'ошибка связи'}${familyOk ? '' : ' (проверьте URL Apps Script)'}`;
+      setMessage(text);
+      setSyncStatus({ kind: 'error', text });
     }
     setTimeout(() => {
       setSyncSuccess(false);
@@ -296,16 +302,24 @@ const SettingsPage: React.FC = () => {
   const handleFullSync = async () => {
     setSyncing(true);
     setSyncSuccess(false);
-    await syncWithGoogleSheets();
+    setSyncStatus({ kind: 'loading', text: '⏳ Идёт синхронизация с Google Таблицей...' });
+    const familyOk = await syncWithGoogleSheets();
     const result = await syncFinanceWithCloud({ push: true });
     setSyncing(false);
     if (result.success) {
       setSyncSuccess(true);
+      const text = `✅ Синхронизировано (${nowTime()}): отправлено ${result.pushedReceipts}, загружено ${result.loadedReceipts} чеков и ${result.loadedItems} позиций`;
       setMessage(
         `Синхронизация завершена. Отправлено ${result.pushedReceipts} чеков и ${result.pushedBudgets} бюджетов; загружено ${result.loadedReceipts} чеков, ${result.loadedItems} позиций, ${result.loadedBudgets} бюджетов.`,
       );
+      setSyncStatus({ kind: 'success', text });
     } else {
-      setMessage(`Не удалось синхронизировать данные: ${result.error || 'ошибка связи'}`);
+      const reason = result.error === 'SYNC_IN_PROGRESS'
+        ? 'Синхронизация уже выполняется, подождите...'
+        : (result.error || (familyOk ? 'ошибка связи' : 'не удалось связаться с Google Apps Script'));
+      const text = `❌ ${reason}`;
+      setMessage(`Не удалось синхронизировать данные: ${reason}`);
+      setSyncStatus({ kind: 'error', text });
     }
     setTimeout(() => {
       setSyncSuccess(false);
@@ -969,6 +983,21 @@ const SettingsPage: React.FC = () => {
               <RefreshCw size={13} className={syncing || isSyncing ? 'animate-spin' : ''} />
               <span>{syncing || isSyncing ? 'Синхронизация...' : 'Синхронизировать данные сейчас'}</span>
             </button>
+
+            {syncStatus && (
+              <div
+                role="status"
+                className={`mt-2 p-2.5 rounded-xl border text-[10px] font-bold leading-snug ${
+                  syncStatus.kind === 'loading'
+                    ? 'bg-purple-50 dark:bg-purple-950/50 border-purple-200 dark:border-purple-800 text-purple-700 dark:text-purple-300'
+                    : syncStatus.kind === 'success'
+                      ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-rose-50 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+                }`}
+              >
+                {syncStatus.text}
+              </div>
+            )}
 
             {/* Collapsible Advanced Engineering Gateway Settings (Write-Only Secret) */}
             <div className="pt-2 border-t border-gray-100 dark:border-gray-800">

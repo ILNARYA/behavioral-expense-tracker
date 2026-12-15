@@ -503,24 +503,30 @@ export const ReceiptScannerModal: React.FC<Props> = ({ isOpen, onClose, initialM
                     key={item.id}
                     className="rounded-2xl border border-gray-200 dark:border-gray-700 bg-gray-50/70 dark:bg-[#1a202c]/70 p-2.5"
                   >
-                    <div className="flex items-center gap-1.5">
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-[10px] font-bold text-gray-400 block">
+                          Название позиции
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => removeItem(item.id)}
+                          className="p-1 text-gray-300 hover:text-rose-500 transition-colors flex-shrink-0"
+                          title="Удалить позицию"
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
                       <input
+                        type="text"
                         value={item.name}
                         onChange={(e) => handleNameChange(item.id, e.target.value)}
-                        placeholder="Название позиции"
-                        className="flex-1 min-w-0 bg-transparent text-xs font-bold text-gray-900 dark:text-white focus:outline-none placeholder:text-gray-400"
+                        placeholder="Например: Кофе латте"
+                        className="w-full px-2.5 py-2 rounded-xl bg-white dark:bg-[#161b26] border border-gray-200 dark:border-gray-700 text-xs font-bold text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-purple-500/30 placeholder:text-gray-400"
                       />
-                      <button
-                        type="button"
-                        onClick={() => removeItem(item.id)}
-                        className="p-1 text-gray-300 hover:text-rose-500 transition-colors flex-shrink-0"
-                        title="Удалить позицию"
-                      >
-                        <Trash2 size={13} />
-                      </button>
                     </div>
 
-                    <div className="flex items-center gap-1.5 mt-1.5">
+                    <div className="flex items-center gap-1.5 mt-2">
                       <div className="flex items-center gap-0.5 px-1.5 py-1 rounded-lg bg-white dark:bg-[#161b26] border border-gray-200 dark:border-gray-700">
                         <input
                           value={item.price}
