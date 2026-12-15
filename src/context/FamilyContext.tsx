@@ -440,19 +440,20 @@ export const FamilyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const [appsScriptUrl, setAppsScriptUrlState] = useState<string>(() => {
     try {
-      const urlParams = new URLSearchParams(window.location.search);
-      const hashQuery = window.location.hash.includes('?') ? window.location.hash.split('?')[1] : '';
+      const searchParams = new URLSearchParams(window.location.search);
+      const hashQuery = window.location.hash.includes('?')
+        ? window.location.hash.slice(window.location.hash.indexOf('?') + 1)
+        : '';
       const hashParams = new URLSearchParams(hashQuery);
-      const incomingUrl =
-        urlParams.get('syncUrl') ||
-        urlParams.get('scriptUrl') ||
-        hashParams.get('syncUrl') ||
-        hashParams.get('scriptUrl');
-      if (incomingUrl) {
-        const decoded = decodeURIComponent(incomingUrl).trim();
-        if (decoded.startsWith('http')) {
-          saveAppsScriptUrl(decoded);
-          return decoded;
+      const urlKeys = ['api', 'syncUrl', 'scriptUrl', 'appsScriptUrl'];
+      for (const params of [searchParams, hashParams]) {
+        for (const key of urlKeys) {
+          const incomingUrl = params.get(key);
+          if (incomingUrl && /^https?:\/\//i.test(incomingUrl.trim())) {
+            const cleanUrl = incomingUrl.trim();
+            saveAppsScriptUrl(cleanUrl);
+            return cleanUrl;
+          }
         }
       }
     } catch {
@@ -930,13 +931,22 @@ export const FamilyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         googleConnected: u.registeredMethod === 'google',
       };
 
+      const memberRole = (['head', 'spouse', 'parent', 'child'].includes(profile.familyRole)
+        ? profile.familyRole
+        : 'head') as FamilyMember['role'];
+      const memberRoleLabels: Record<FamilyMember['role'], string> = {
+        head: 'Глава семьи',
+        spouse: 'Супруг(а)',
+        parent: 'Родственник / Родитель',
+        child: 'Ребёнок',
+      };
       const member: FamilyMember = {
         id: profile.id,
         name: profile.firstName,
         lastName: profile.lastName,
         personalId: profile.personalId,
-        role: 'head',
-        roleLabel: 'Глава семьи',
+        role: memberRole,
+        roleLabel: memberRoleLabels[memberRole] || 'Глава семьи',
         birthYear: profile.birthYear,
         gender: profile.gender,
         height: profile.height,

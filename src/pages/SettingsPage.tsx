@@ -221,7 +221,8 @@ const SettingsPage: React.FC = () => {
       setTimeout(() => setMessage(null), 3500);
       return;
     }
-    const shareUrl = `${window.location.origin}${window.location.pathname}#/?syncUrl=${encodeURIComponent(targetUrl)}`;
+    const encodedUrl = encodeURIComponent(targetUrl);
+    const shareUrl = `${window.location.origin}${window.location.pathname}#/?api=${encodedUrl}&syncUrl=${encodedUrl}`;
     navigator.clipboard.writeText(shareUrl);
     setMessage('Семейная ссылка скопирована! Отправьте её жене или родственникам в мессенджере.');
     setTimeout(() => setMessage(null), 4000);

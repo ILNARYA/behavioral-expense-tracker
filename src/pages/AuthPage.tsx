@@ -15,7 +15,8 @@ import {
   deleteRemoteUser,
   sendPasswordResetOtp,
   resetRemoteUserPassword,
-  sendVerificationCodeOtp
+  sendVerificationCodeOtp,
+  testAppsScriptConnection
 } from '../config/api';
 import { verifyTOTPCode } from '../utils/totp';
 
@@ -28,6 +29,51 @@ const FAMILY_ROLE_OPTIONS: { value: FamilyRole; label: string }[] = [
   { value: 'child', label: 'Ребёнок' },
 ];
 
+/** Приводит запись из листа users к формату локального профиля. */
+const normalizeRemoteUser = (remote: any, fallbackEmail = '') => {
+  const firstName = String(remote?.['Имя'] ?? remote?.firstName ?? '').trim();
+  const lastName = String(remote?.['Фамилия'] ?? remote?.lastName ?? '').trim();
+  const middleName = String(remote?.['Отчество'] ?? remote?.middleName ?? '').trim();
+  const rawRole = String(remote?.['Роль_в_семье'] ?? remote?.familyRole ?? '').trim().toLowerCase();
+  const familyRole = ['head', 'spouse', 'parent', 'child'].includes(rawRole)
+    ? rawRole
+    : /супруг/.test(rawRole)
+      ? 'spouse'
+      : /реб[её]н/.test(rawRole)
+        ? 'child'
+        : /родствен|родител/.test(rawRole)
+          ? 'parent'
+          : 'head';
+  return {
+    ...remote,
+    id: remote?.['ID_Пользователя'] || remote?.id || `user_${Date.now()}`,
+    personalId: remote?.['Персональный_ID'] || remote?.personalId || '',
+    email: String(remote?.Email ?? remote?.email ?? fallbackEmail).trim().toLowerCase(),
+    name: `${firstName} ${lastName}`.trim() || remote?.name || 'Пользователь',
+    firstName: firstName || remote?.firstName || 'Пользователь',
+    lastName: lastName || remote?.lastName || '',
+    middleName: middleName || remote?.middleName || '',
+    familyRole,
+    familyName: remote?.['Семья'] || remote?.['Название_семьи'] || remote?.familyName || 'Моя семья',
+    password: remote?.['Пароль_хэш'] || remote?.['Пароль'] || remote?.password || '',
+    isDemo: false,
+  };
+};
+
+const cacheUserLocally = (user: any) => {
+  if (!user?.email) return;
+  try {
+    const existing = JSON.parse(localStorage.getItem('app-users-registry-db') || '[]');
+    const list = Array.isArray(existing) ? existing : [];
+    const email = String(user.email).toLowerCase();
+    const filtered = list.filter((u: any) => String(u.email || '').toLowerCase() !== email);
+    filtered.push(user);
+    localStorage.setItem('app-users-registry-db', JSON.stringify(filtered));
+  } catch (err) {
+    console.warn('Local user cache error:', err);
+  }
+};
+
 export const AuthPage: React.FC = () => {
   const navigate = useNavigate();
   const { login, register, loadDemoData, totpSecret, appsScriptUrl, setAppsScriptUrl } = useFamily();
@@ -38,6 +84,7 @@ export const AuthPage: React.FC = () => {
   // Login form state
   const [loginId, setLoginId] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
+  const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
 
@@ -99,6 +146,8 @@ export const AuthPage: React.FC = () => {
   const [showServerConfig, setShowServerConfig] = useState(false);
   const [serverUrlInput, setServerUrlInput] = useState('');
   const [serverConfigError, setServerConfigError] = useState<string | null>(null);
+  const [serverTesting, setServerTesting] = useState(false);
+  const [serverTestResult, setServerTestResult] = useState<{ ok: boolean; text: string } | null>(null);
 
   // Google OAuth selection modal
   const [showGoogleModal, setShowGoogleModal] = useState(false);
@@ -108,121 +157,151 @@ export const AuthPage: React.FC = () => {
 
   const isBackendConfigured = Boolean((getAppsScriptUrl() || appsScriptUrl || '').trim());
 
+  const openServerConfig = () => {
+    setServerUrlInput(appsScriptUrl || getAppsScriptUrl() || '');
+    setServerConfigError(null);
+    setServerTestResult(null);
+    setShowServerConfig(true);
+  };
+
+  const handleTestServer = async () => {
+    const cleanUrl = serverUrlInput.trim();
+    if (!cleanUrl || !/^https?:\/\//i.test(cleanUrl)) {
+      setServerConfigError('Ссылка должна начинаться с https://');
+      setServerTestResult(null);
+      return;
+    }
+    setServerConfigError(null);
+    setServerTestResult(null);
+    setServerTesting(true);
+    const result = await testAppsScriptConnection(cleanUrl);
+    setServerTesting(false);
+    setServerTestResult({ ok: result.ok, text: result.message });
+  };
+
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!loginId.trim()) return;
+    if (!loginId.trim() || isLoggingIn) return;
 
     const cleanLogin = loginId.trim().toLowerCase();
-    const existingUsers = JSON.parse(localStorage.getItem('app-users-registry-db') || '[]');
-    let registeredUser = existingUsers.find(
-      (u: any) => u.email?.toLowerCase() === cleanLogin || u.personalId?.toLowerCase() === cleanLogin
-    );
+    setIsLoggingIn(true);
 
-    // 1. Check known adult registry (demo users)
-    const knownAdult = knownAdultRegistry.find(
-      (u) => u.personalId.toLowerCase() === cleanLogin || u.email.toLowerCase() === cleanLogin
-    );
+    try {
+      const existingUsers = JSON.parse(localStorage.getItem('app-users-registry-db') || '[]');
+      const registeredUser = existingUsers.find(
+        (u: any) => u.email?.toLowerCase() === cleanLogin || u.personalId?.toLowerCase() === cleanLogin
+      );
 
-    // 2. Check current stored profile
-    const currentProfile = JSON.parse(localStorage.getItem('app-user-profile') || '{}');
-    const isCurrentSaved = currentProfile.email && currentProfile.email.toLowerCase() === cleanLogin;
+      // 1. Check known adult registry (demo users)
+      const knownAdult = knownAdultRegistry.find(
+        (u) => u.personalId.toLowerCase() === cleanLogin || u.email.toLowerCase() === cleanLogin
+      );
 
-    // Demo profile «Алексей» — enters presentation mode without PIN lock
-    const isDemoLogin =
-      !registeredUser &&
-      (cleanLogin === defaultUserProfile.email.toLowerCase() ||
-        cleanLogin === defaultUserProfile.personalId.toLowerCase() ||
-        cleanLogin === 'demo.family@gmail.com');
-    if (isDemoLogin) {
-      loadDemoData();
-      setSuccessToast('✅ Демо-режим: Алексей Иванов');
-      setTimeout(() => {
-        setSuccessToast(null);
-        navigate('/');
-      }, 350);
-      return;
-    }
+      // 2. Check current stored profile
+      const currentProfile = JSON.parse(localStorage.getItem('app-user-profile') || '{}');
+      const isCurrentSaved = currentProfile.email && currentProfile.email.toLowerCase() === cleanLogin;
 
-    // 3. Check Google Apps Script backend sheet (table=users) via findUserByEmail
-    let appsScriptUser: any = null;
-    if (!registeredUser && !knownAdult && !isCurrentSaved) {
-      try {
-        let remoteMatch: any = await findUserByEmail(cleanLogin);
-
-        // Login by personal ID (FAM-XXXX) — findUserByEmail matches by email only.
-        if (!remoteMatch && !cleanLogin.includes('@')) {
-          const remoteUsers = await fetchRemoteUsers();
-          remoteMatch = remoteUsers.find((u: any) => {
-            const uId = (u['ID_Пользователя'] || u['Персональный_ID'] || '').toString().toLowerCase().trim();
-            return uId === cleanLogin;
-          }) || null;
-        }
-
-        if (remoteMatch) {
-          appsScriptUser = {
-            id: remoteMatch['ID_Пользователя'] || remoteMatch.id || `user_${Date.now()}`,
-            personalId: remoteMatch['Персональный_ID'] || remoteMatch.personalId || '',
-            email: (remoteMatch.Email || remoteMatch.email || cleanLogin).toString().trim(),
-            name: `${remoteMatch['Имя'] || ''} ${remoteMatch['Фамилия'] || ''}`.trim() || 'Пользователь',
-            firstName: remoteMatch['Имя'] || remoteMatch.firstName || 'Пользователь',
-            lastName: remoteMatch['Фамилия'] || remoteMatch.lastName || '',
-            middleName: remoteMatch['Отчество'] || remoteMatch.middleName || '',
-            familyRole: remoteMatch['Роль_в_семье'] || 'head',
-            password: remoteMatch['Пароль_хэш'] || remoteMatch['Пароль'] || remoteMatch.password || 'pass1234',
-          };
-          existingUsers.push(appsScriptUser);
-          localStorage.setItem('app-users-registry-db', JSON.stringify(existingUsers));
-        }
-      } catch (err) {
-        console.warn('Google Sheets users query notice:', err);
+      // Demo profile «Алексей» — enters presentation mode without PIN lock
+      const isDemoLogin =
+        !registeredUser &&
+        (cleanLogin === defaultUserProfile.email.toLowerCase() ||
+          cleanLogin === defaultUserProfile.personalId.toLowerCase() ||
+          cleanLogin === 'demo.family@gmail.com');
+      if (isDemoLogin) {
+        loadDemoData();
+        setSuccessToast('✅ Демо-режим: Алексей Иванов');
+        setTimeout(() => {
+          setSuccessToast(null);
+          navigate('/');
+        }, 350);
+        return;
       }
-    }
 
-    const matchedUser = registeredUser || knownAdult || (isCurrentSaved ? currentProfile : null) || appsScriptUser;
+      // 3. Если пользователя нет на этом устройстве — обязательно проверяем лист users в Google Таблице.
+      let appsScriptUser: any = null;
+      if (!registeredUser && !isCurrentSaved && getAppsScriptUrl()) {
+        try {
+          let remoteMatch: any = await findUserByEmail(cleanLogin);
 
-    // STRICT VALIDATION: If user does not exist in any database
-    if (!matchedUser) {
-      setSuccessToast(`❌ Пользователь «${loginId}» не зарегистрирован в базе. Пожалуйста, пройдите регистрацию.`);
-      setTimeout(() => setSuccessToast(null), 4000);
-      return;
-    }
+          // Login by personal ID (FAM-XXXX) — findUserByEmail matches by email only.
+          if (!remoteMatch && !cleanLogin.includes('@')) {
+            const remoteUsers = await fetchRemoteUsers();
+            remoteMatch = remoteUsers.find((u: any) => {
+              const ids = [
+                u['ID_Пользователя'],
+                u['Персональный_ID'],
+                u.ID_Пользователя,
+                u.personalId,
+                u.id,
+              ];
+              return ids.some((value) => String(value || '').trim().toLowerCase() === cleanLogin);
+            }) || null;
+          }
 
-    // PASSWORD VALIDATION:
-    const expectedPassword = matchedUser.password || 'pass1234';
-    if (loginPassword.trim() && expectedPassword && loginPassword.trim() !== expectedPassword && expectedPassword !== 'pass1234') {
-      setSuccessToast('❌ Неверный пароль. Пожалуйста, проверьте введённый пароль.');
-      setTimeout(() => setSuccessToast(null), 4000);
-      return;
-    }
+          if (remoteMatch) {
+            appsScriptUser = normalizeRemoteUser(remoteMatch, cleanLogin);
+            cacheUserLocally(appsScriptUser);
+          }
+        } catch (err) {
+          console.warn('Google Sheets users query notice:', err);
+        }
+      }
 
-    // 2FA VERIFICATION CHECK:
-    const is2faActive =
-      localStorage.getItem('app-2fa-enabled') === 'true' ||
-      localStorage.getItem(`app-2fa-${cleanLogin}`) === 'true' ||
-      Boolean(matchedUser?.twoFactorEnabled);
-    if (is2faActive) {
-      setPending2FaLogin({ cleanLogin, loginPassword, matchedUser });
-      setTwoFactorCode('');
-      setTwoFactorError(null);
-      setShowTwoFactorModal(true);
-      return;
-    }
+      const matchedUser = registeredUser || appsScriptUser || knownAdult || (isCurrentSaved ? currentProfile : null);
 
-    // EXECUTE AUTHENTICATION
-    const success = login({
-      email: cleanLogin,
-      password: loginPassword,
-      userData: matchedUser,
-    });
+      // STRICT VALIDATION: If user does not exist in any database
+      if (!matchedUser) {
+        const hint = getAppsScriptUrl()
+          ? ' Пожалуйста, пройдите регистрацию.'
+          : ' Подключите базу: кнопка «Подключение к базе» → URL Google Apps Script.';
+        setSuccessToast(`❌ Пользователь «${loginId}» не найден в базе.${hint}`);
+        setTimeout(() => setSuccessToast(null), 5000);
+        return;
+      }
 
-    if (success) {
-      setSuccessToast(`✅ Добро пожаловать, ${matchedUser.firstName || matchedUser.name || 'Пользователь'}!`);
-      setTimeout(() => {
-        navigate('/');
-      }, 450);
-    } else {
-      setSuccessToast('❌ Ошибка авторизации. Пользователь не найден.');
-      setTimeout(() => setSuccessToast(null), 3500);
+      // PASSWORD VALIDATION:
+      const storedPassword = String(
+        matchedUser.password ?? matchedUser['Пароль_хэш'] ?? matchedUser['Пароль'] ?? ''
+      ).trim();
+      const expectedPassword = storedPassword || 'pass1234';
+      const enteredPassword = loginPassword.trim();
+      if (enteredPassword && storedPassword && storedPassword !== 'pass1234' && enteredPassword !== expectedPassword) {
+        setSuccessToast('❌ Неверный пароль. Пожалуйста, проверьте введённый пароль.');
+        setTimeout(() => setSuccessToast(null), 4000);
+        return;
+      }
+
+      // 2FA VERIFICATION CHECK:
+      const is2faActive =
+        localStorage.getItem('app-2fa-enabled') === 'true' ||
+        localStorage.getItem(`app-2fa-${cleanLogin}`) === 'true' ||
+        Boolean(matchedUser?.twoFactorEnabled);
+      if (is2faActive) {
+        setPending2FaLogin({ cleanLogin, loginPassword, matchedUser });
+        setTwoFactorCode('');
+        setTwoFactorError(null);
+        setShowTwoFactorModal(true);
+        return;
+      }
+
+      // EXECUTE AUTHENTICATION
+      const success = login({
+        email: cleanLogin,
+        password: loginPassword,
+        userData: matchedUser,
+      });
+
+      if (success) {
+        setSuccessToast(`✅ Добро пожаловать, ${matchedUser.firstName || matchedUser.name || 'Пользователь'}!`);
+        setTimeout(() => {
+          navigate('/');
+        }, 450);
+      } else {
+        setSuccessToast('❌ Ошибка авторизации. Пользователь не найден.');
+        setTimeout(() => setSuccessToast(null), 3500);
+      }
+    } finally {
+      setIsLoggingIn(false);
     }
   };
 
@@ -285,19 +364,11 @@ export const AuthPage: React.FC = () => {
         });
 
         if (remoteMatch) {
-          userRecord = {
-            id: remoteMatch['ID_Пользователя'] || remoteMatch.id || `user_${Date.now()}`,
-            personalId: remoteMatch['Персональный_ID'] || remoteMatch.personalId || '',
-            email: cleanEmail,
-            name: `${remoteMatch['Имя'] || ''} ${remoteMatch['Фамилия'] || ''}`.trim() || name,
-            firstName: remoteMatch['Имя'] || remoteMatch.firstName || 'Пользователь',
-            lastName: remoteMatch['Фамилия'] || remoteMatch.lastName || '',
-            middleName: remoteMatch['Отчество'] || remoteMatch.middleName || '',
-            familyRole: remoteMatch['Роль_в_семье'] || 'head',
-            password: remoteMatch['Пароль_хэш'] || remoteMatch['Пароль'] || remoteMatch.password || '',
-          };
-          existingUsers.push(userRecord);
-          localStorage.setItem('app-users-registry-db', JSON.stringify(existingUsers));
+          userRecord = normalizeRemoteUser(remoteMatch, cleanEmail);
+          if (!userRecord.name || userRecord.name === 'Пользователь') {
+            userRecord.name = name || userRecord.name;
+          }
+          cacheUserLocally(userRecord);
         }
       } catch (err) {
         console.warn('Check remote user on Google Login:', err);
@@ -628,11 +699,7 @@ export const AuthPage: React.FC = () => {
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => {
-              setServerUrlInput(appsScriptUrl || getAppsScriptUrl() || '');
-              setServerConfigError(null);
-              setShowServerConfig(true);
-            }}
+            onClick={openServerConfig}
             className="relative w-8 h-8 rounded-full bg-white dark:bg-[#1a202c] shadow-xs border border-gray-200 dark:border-gray-800 flex items-center justify-center text-gray-500 dark:text-gray-300"
             title="Настроить сервер (Google Script)"
             aria-label="Настроить сервер (Google Script)"
@@ -669,6 +736,17 @@ export const AuthPage: React.FC = () => {
           <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 max-w-[280px] mx-auto">
             Чеки, лимиты и контроль импульсивных покупок — вся семья в одной базе
           </p>
+          <button
+            type="button"
+            onClick={openServerConfig}
+            className="mt-3 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white dark:bg-[#161b26] border border-gray-200 dark:border-gray-700 text-[10px] font-bold text-gray-600 dark:text-gray-300 shadow-xs"
+          >
+            <Server size={12} />
+            <span>Подключение к базе</span>
+            <span className={isBackendConfigured ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}>
+              {isBackendConfigured ? 'подключено' : 'настроить URL'}
+            </span>
+          </button>
         </div>
 
         {/* Back Button to Welcome Hub or Login */}
@@ -946,10 +1024,11 @@ export const AuthPage: React.FC = () => {
 
               <button
                 type="submit"
-                className="w-full py-3 bg-purple-700 hover:bg-purple-800 text-white rounded-2xl text-xs font-black shadow-lg shadow-purple-500/25 flex items-center justify-center gap-1.5 active:scale-98 transition-all"
+                disabled={isLoggingIn}
+                className="w-full py-3 bg-purple-700 hover:bg-purple-800 disabled:opacity-60 text-white rounded-2xl text-xs font-black shadow-lg shadow-purple-500/25 flex items-center justify-center gap-1.5 active:scale-98 transition-all"
               >
-                <span>Войти в личный кабинет</span>
-                <ArrowRight size={14} />
+                {isLoggingIn ? <Loader2 size={14} className="animate-spin" /> : <ArrowRight size={14} />}
+                <span>{isLoggingIn ? 'Проверка пользователя...' : 'Войти в личный кабинет'}</span>
               </button>
             </form>
 
@@ -1173,11 +1252,7 @@ export const AuthPage: React.FC = () => {
                 </p>
                 <button
                   type="button"
-                  onClick={() => {
-                    setServerUrlInput(appsScriptUrl || getAppsScriptUrl() || '');
-                    setServerConfigError(null);
-                    setShowServerConfig(true);
-                  }}
+                  onClick={openServerConfig}
                   className="inline-flex items-center gap-1.5 font-bold underline"
                 >
                   <Server size={12} />
@@ -1645,6 +1720,7 @@ export const AuthPage: React.FC = () => {
                 onChange={(e) => {
                   setServerUrlInput(e.target.value);
                   if (serverConfigError) setServerConfigError(null);
+                  if (serverTestResult) setServerTestResult(null);
                 }}
                 placeholder="https://script.google.com/macros/s/.../exec"
                 className="w-full px-3 py-2 text-xs rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/50 dark:bg-[#1a202c] text-gray-900 dark:text-white font-medium focus:outline-none focus:ring-2 focus:ring-purple-500"
@@ -1656,7 +1732,23 @@ export const AuthPage: React.FC = () => {
               <p className="text-[10px] font-bold text-rose-500">{serverConfigError}</p>
             )}
 
+            {serverTestResult && (
+              <p className={`text-[10px] font-bold ${serverTestResult.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'}`}>
+                {serverTestResult.ok ? '✅ ' : '❌ '}
+                {serverTestResult.text}
+              </p>
+            )}
+
             <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={handleTestServer}
+                disabled={serverTesting || !serverUrlInput.trim()}
+                className="px-3 py-2.5 rounded-xl border border-gray-200 dark:border-gray-700 text-xs font-bold text-gray-600 dark:text-gray-300 disabled:opacity-50 flex items-center justify-center gap-1.5"
+              >
+                {serverTesting ? <Loader2 size={13} className="animate-spin" /> : <Server size={13} />}
+                <span>Проверить</span>
+              </button>
               <button
                 type="button"
                 onClick={() => {

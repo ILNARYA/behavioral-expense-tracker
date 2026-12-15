@@ -57,6 +57,25 @@ export const saveAppsScriptUrl = (url: string): void => {
   }
 };
 
+export async function testAppsScriptConnection(url?: string): Promise<{ ok: boolean; message: string }> {
+  const target = (url ?? getAppsScriptUrl()).trim();
+  if (!target) return { ok: false, message: 'URL не указан' };
+  try {
+    const separator = target.includes('?') ? '&' : '?';
+    const res = await fetchWithTimeout(`${target}${separator}action=ping`, { method: 'GET' });
+    if (!res.ok) return { ok: false, message: `HTTP ${res.status}` };
+    const data = await res.json();
+    if (data && data.success) return { ok: true, message: 'Соединение установлено' };
+    return { ok: false, message: data?.message || data?.error || 'Сервер ответил ошибкой' };
+  } catch (err: any) {
+    console.warn('testAppsScriptConnection error:', err);
+    return {
+      ok: false,
+      message: err?.name === 'AbortError' ? 'Превышен таймаут проверки' : err?.message || 'Ошибка сети',
+    };
+  }
+}
+
 export interface RemoteUserRecord {
   ID_Пользователя?: string;
   Персональный_ID?: string;
