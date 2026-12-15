@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Cloud, Table, Upload,
@@ -21,7 +21,7 @@ import { formatCurrency } from '../utils/formatters';
 import { formatMonthLabel } from '../utils/months';
 import { getCategory } from '../data/categories';
 import { expenseBelongsToMember } from '../utils/memberScope';
-import { DEFAULT_APPS_SCRIPT_URL } from '../config/api';
+import { DEFAULT_APPS_SCRIPT_URL, updateRemoteUser2FA } from '../config/api';
 
 interface Connection {
   id: string;
@@ -54,6 +54,7 @@ const SettingsPage: React.FC = () => {
     privacyMode,
     setPrivacyMode,
     twoFactorEnabled,
+    totpSecret,
     googleAccount,
     syncWithGoogleSheets,
     appsScriptUrl,
@@ -234,6 +235,10 @@ const SettingsPage: React.FC = () => {
   const [showChildModal, setShowChildModal] = useState(false);
   const [showFamilyModal, setShowFamilyModal] = useState(false);
   const [show2FAModal, setShow2FAModal] = useState(false);
+  const [twoFactorCloudStatus, setTwoFactorCloudStatus] = useState<{
+    kind: 'saving' | 'saved' | 'error';
+    text: string;
+  } | null>(null);
 
   const [connections, setConnections] = useState<Connection[]>([
     {
@@ -330,6 +335,49 @@ const SettingsPage: React.FC = () => {
       setMessage(null);
     }, 6000);
   };
+
+  useEffect(() => {
+    if (!appsScriptUrl || !userProfile.email) return;
+    if (!twoFactorEnabled && !totpSecret) {
+      setTwoFactorCloudStatus(null);
+      return;
+    }
+    let cancelled = false;
+    setTwoFactorCloudStatus({ kind: 'saving', text: 'Сохранение 2FA в Google Таблицу...' });
+    updateRemoteUser2FA({
+      email: userProfile.email,
+      userId: userProfile.id,
+      personalId: userProfile.personalId,
+      enabled: twoFactorEnabled,
+      secret: totpSecret,
+    })
+      .then((res) => {
+        if (cancelled) return;
+        if (res.success) {
+          setTwoFactorCloudStatus({
+            kind: 'saved',
+            text: twoFactorEnabled
+              ? '✅ Google Authenticator сохранён в Google Таблице'
+              : '✅ Отключение Google Authenticator сохранено в Google Таблице',
+          });
+        } else {
+          setTwoFactorCloudStatus({
+            kind: 'error',
+            text: `❌ Не удалось сохранить 2FA в Google Таблице: ${res.error || 'ошибка'}`,
+          });
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setTwoFactorCloudStatus({
+          kind: 'error',
+          text: `❌ Не удалось сохранить 2FA в Google Таблице: ${err instanceof Error ? err.message : 'ошибка сети'}`,
+        });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [twoFactorEnabled, totpSecret, userProfile.email, userProfile.id, userProfile.personalId, appsScriptUrl]);
 
   const handleExcelExport = () => {
     const fileName = exportFinanceDataToExcel(expenses, budgets, formatMonthLabel(currentMonthKey));
@@ -673,6 +721,20 @@ const SettingsPage: React.FC = () => {
               <span>{twoFactorEnabled ? 'Настройки' : 'Подключить'}</span>
             </button>
           </div>
+
+          {twoFactorCloudStatus && (
+            <p
+              className={`px-1 pb-1 text-[10px] font-bold leading-snug ${
+                twoFactorCloudStatus.kind === 'error'
+                  ? 'text-rose-500'
+                  : twoFactorCloudStatus.kind === 'saved'
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-purple-600 dark:text-purple-400'
+              }`}
+            >
+              {twoFactorCloudStatus.text}
+            </p>
+          )}
 
           {/* Privacy Mode Toggle */}
           <div className="flex items-center justify-between p-2.5 rounded-2xl bg-gray-50/50 dark:bg-[#1a202c]/40 border border-gray-100 dark:border-gray-800">

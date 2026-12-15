@@ -245,7 +245,7 @@ function getOrCreateSheet(ss, name, headers) {
 function initializeAllSheets(ss) {
   getOrCreateSheet(ss, SHEET_NAMES.USERS, [
     'ID_Пользователя', 'Персональный_ID', 'Фамилия', 'Имя', 'Отчество', 'Роль_в_семье',
-    'Email', 'Пароль_хэш', 'Дата_регистрации'
+    'Email', 'Пароль_хэш', 'Дата_регистрации', 'TOTP_Включен', 'TOTP_Секрет'
   ]);
   getOrCreateSheet(ss, SHEET_NAMES.CODES, [
     'Email', 'Код', 'Создан', 'Истекает', 'Статус', 'Назначение'
@@ -376,6 +376,52 @@ function handleUpsertUser(ss, recordData, emailFallback) {
 
   appendRecordToSheet(sheet, recordData);
   return { updated: false, user: recordData };
+}
+
+/** Обновляет только TOTP_Включен и TOTP_Секрет у пользователя по Email / ID_Пользователя / Персональный_ID. */
+function handleUpdateUser2FA(ss, payload) {
+  var sheet = resolveSheet(ss, 'users');
+  ensureSheetHeaders(sheet, ['TOTP_Включен', 'TOTP_Секрет']);
+  var data = sheet.getDataRange().getValues();
+  if (data.length <= 1) {
+    return jsonResponse({ success: false, error: 'USER_NOT_FOUND' });
+  }
+  var headers = data[0].map(function (h) { return h ? h.toString().trim().replace(/^\ufeff/, '') : ''; });
+  var lowerHeaders = headers.map(function (h) { return h.toLowerCase(); });
+  var emailIdx = lowerHeaders.indexOf('email');
+  var idIdx = lowerHeaders.indexOf('id_пользователя');
+  var personalIdIdx = lowerHeaders.indexOf('персональный_id');
+  var totpEnabledIdx = lowerHeaders.indexOf('totp_включен');
+  var totpSecretIdx = lowerHeaders.indexOf('totp_секрет');
+  if (totpEnabledIdx === -1 || totpSecretIdx === -1) {
+    return jsonResponse({ success: false, error: 'TOTP_COLUMNS_MISSING' });
+  }
+
+  var email = String(payload.email || '').trim().toLowerCase();
+  var userId = String(payload.userId || payload.id || '').trim();
+  var personalId = String(payload.personalId || '').trim().toUpperCase();
+  var enabledRaw = payload.totpEnabled !== undefined ? payload.totpEnabled : payload.enabled;
+  var totpEnabled = enabledRaw === true || String(enabledRaw).toLowerCase() === 'true';
+  var totpSecret = String(payload.totpSecret !== undefined ? payload.totpSecret : payload.secret || '').trim();
+
+  for (var r = 1; r < data.length; r++) {
+    var rowEmail = emailIdx >= 0 ? String(data[r][emailIdx] || '').trim().toLowerCase() : '';
+    var rowId = idIdx >= 0 ? String(data[r][idIdx] || '').trim() : '';
+    var rowPersonalId = personalIdIdx >= 0 ? String(data[r][personalIdIdx] || '').trim().toUpperCase() : '';
+    var matched = (email && rowEmail === email) || (userId && rowId === userId) || (personalId && rowPersonalId === personalId);
+    if (!matched) continue;
+    sheet.getRange(r + 1, totpEnabledIdx + 1).setValue(totpEnabled);
+    sheet.getRange(r + 1, totpSecretIdx + 1).setValue(totpSecret);
+    return jsonResponse({
+      success: true,
+      email: rowEmail,
+      userId: rowId,
+      personalId: rowPersonalId,
+      totpEnabled: totpEnabled,
+      totpSecret: totpSecret
+    });
+  }
+  return jsonResponse({ success: false, error: 'USER_NOT_FOUND' });
 }
 
 function handleDeleteReceipt(ss, receiptId) {
@@ -968,6 +1014,11 @@ function doPost(e) {
       var resetEmail = (payload.email || '').trim().toLowerCase();
       var newPass = payload.newPassword || payload.password || '';
       return handleResetPassword(ss, resetEmail, newPass);
+    }
+
+    // 2.5. СОХРАНЕНИЕ TOTP (2FA) ДЛЯ ПОЛЬЗОВАТЕЛЯ
+    if (action === 'updateUser2FA') {
+      return handleUpdateUser2FA(ss, payload);
     }
 
     // 3. ВЕРИФИКАЦИЯ КОДА И СОХРАНЕНИЕ ПОЛЬЗОВАТЕЛЯ (upsert по Email, ID сохраняются)

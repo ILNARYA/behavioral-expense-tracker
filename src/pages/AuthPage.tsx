@@ -16,7 +16,8 @@ import {
   sendPasswordResetOtp,
   resetRemoteUserPassword,
   sendVerificationCodeOtp,
-  testAppsScriptConnection
+  testAppsScriptConnection,
+  updateRemoteUser2FA
 } from '../config/api';
 import { verifyTOTPCode } from '../utils/totp';
 import { cacheUserLocally, normalizeRemoteUser } from '../utils/remoteUser';
@@ -239,9 +240,9 @@ export const AuthPage: React.FC = () => {
 
       // 2FA VERIFICATION CHECK:
       const is2faActive =
-        localStorage.getItem('app-2fa-enabled') === 'true' ||
         localStorage.getItem(`app-2fa-${cleanLogin}`) === 'true' ||
-        Boolean(matchedUser?.twoFactorEnabled);
+        Boolean(matchedUser?.twoFactorEnabled) ||
+        String(matchedUser?.['TOTP_Включен'] ?? '').trim().toLowerCase() === 'true';
       if (is2faActive) {
         setPending2FaLogin({ cleanLogin, loginPassword, matchedUser });
         setTwoFactorCode('');
@@ -280,7 +281,10 @@ export const AuthPage: React.FC = () => {
 
     setTwoFactorVerifying(true);
     setTwoFactorError(null);
-    const isValid = await verifyTOTPCode(totpSecret, twoFactorCode);
+    const pendingUser = pending2FaLogin?.matchedUser;
+    const secretForVerify =
+      String(pendingUser?.totpSecret ?? pendingUser?.['TOTP_Секрет'] ?? '').trim() || totpSecret;
+    const isValid = await verifyTOTPCode(secretForVerify, twoFactorCode);
     setTwoFactorVerifying(false);
 
     if (isValid && pending2FaLogin) {
@@ -320,7 +324,7 @@ export const AuthPage: React.FC = () => {
     }
   };
 
-  const handleConfirm2faReset = () => {
+  const handleConfirm2faReset = async () => {
     if (twoFactorEmailCode.trim().length !== 6) {
       setTwoFactorResetError('Введите 6-значный код из письма.');
       return;
@@ -332,6 +336,17 @@ export const AuthPage: React.FC = () => {
     const user = pending2FaLogin?.matchedUser;
     setTwoFactorEnabled(false);
     setTotpSecret('');
+    try {
+      await updateRemoteUser2FA({
+        email: pending2FaLogin?.cleanLogin,
+        userId: user?.id,
+        personalId: user?.personalId,
+        enabled: false,
+        secret: '',
+      });
+    } catch (err) {
+      console.warn('2FA cloud reset error:', err);
+    }
     setShowTwoFactorModal(false);
     setTwoFactorReset(false);
     setTwoFactorEmailCode('');
@@ -339,7 +354,7 @@ export const AuthPage: React.FC = () => {
       login({
         email: pending2FaLogin.cleanLogin,
         password: pending2FaLogin.loginPassword,
-        userData: user,
+        userData: { ...user, twoFactorEnabled: false, totpSecret: '' },
       });
       setSuccessToast('✅ 2FA сброшен. Выполнен вход в кабинет.');
       setTimeout(() => {
@@ -391,9 +406,9 @@ export const AuthPage: React.FC = () => {
 
     if (userRecord) {
       const is2faActive =
-        localStorage.getItem('app-2fa-enabled') === 'true' ||
         localStorage.getItem(`app-2fa-${cleanEmail}`) === 'true' ||
-        Boolean(userRecord?.twoFactorEnabled);
+        Boolean(userRecord?.twoFactorEnabled) ||
+        String(userRecord?.['TOTP_Включен'] ?? '').trim().toLowerCase() === 'true';
       if (is2faActive) {
         setPending2FaLogin({ cleanLogin: cleanEmail, loginPassword: '', matchedUser: userRecord });
         setTwoFactorCode('');

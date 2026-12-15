@@ -331,6 +331,39 @@ export async function appendUserToRemoteSheet(user: {
   }
 }
 
+/** Сохраняет статус и секрет TOTP (2FA) в лист users по Email / ID_Пользователя / Персональный_ID. */
+export async function updateRemoteUser2FA(input: {
+  email?: string;
+  userId?: string;
+  personalId?: string;
+  enabled: boolean;
+  secret: string;
+}): Promise<{ success: boolean; error?: string }> {
+  const url = getAppsScriptUrl();
+  if (!url) return { success: false, error: 'BACKEND_NOT_CONFIGURED' };
+  try {
+    const res = await fetchWithTimeout(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        action: 'updateUser2FA',
+        email: input.email || '',
+        userId: input.userId || '',
+        personalId: input.personalId || '',
+        totpEnabled: Boolean(input.enabled),
+        totpSecret: input.secret || '',
+      }),
+    });
+    if (!res.ok) return { success: false, error: `HTTP ${res.status}` };
+    const data = await res.json();
+    if (data && data.success) return { success: true };
+    return { success: false, error: data?.error || 'TOTP_SAVE_FAILED' };
+  } catch (err: any) {
+    console.warn('updateRemoteUser2FA error:', err);
+    return { success: false, error: err?.message || 'NETWORK_ERROR' };
+  }
+}
+
 /**
  * Delete a user from remote Google Sheet by email
  */

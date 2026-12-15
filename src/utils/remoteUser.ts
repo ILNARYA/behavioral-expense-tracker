@@ -17,6 +17,11 @@ export const ROLE_LABELS: Record<FamilyRoleCode, string> = {
   child: 'Ребёнок',
 };
 
+function normalizeBoolean(value: unknown): boolean {
+  if (typeof value === 'boolean') return value;
+  return String(value ?? '').trim().toLowerCase() === 'true';
+}
+
 export function normalizeRemoteUser(remote: any, fallbackEmail = ''): any {
   const firstName = String(remote?.['Имя'] ?? remote?.firstName ?? '').trim();
   const lastName = String(remote?.['Фамилия'] ?? remote?.lastName ?? '').trim();
@@ -34,6 +39,8 @@ export function normalizeRemoteUser(remote: any, fallbackEmail = ''): any {
     familyName: remote?.['Семья'] || remote?.['Название_семьи'] || remote?.familyName || 'Моя семья',
     password: remote?.['Пароль_хэш'] || remote?.['Пароль'] || remote?.password || '',
     registeredAt: remote?.['Дата_регистрации'] || remote?.registeredAt || '',
+    twoFactorEnabled: normalizeBoolean(remote?.['TOTP_Включен'] ?? remote?.twoFactorEnabled),
+    totpSecret: String(remote?.['TOTP_Секрет'] ?? remote?.totpSecret ?? '').trim(),
     isDemo: false,
   };
 }

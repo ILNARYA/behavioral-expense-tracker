@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import type { FamilyMember, UserProfile, FamilyInvite } from '../types';
-import { DEFAULT_APPS_SCRIPT_URL, getAppsScriptUrl, saveAppsScriptUrl } from '../config/api';
+import { DEFAULT_APPS_SCRIPT_URL, getAppsScriptUrl, saveAppsScriptUrl, updateRemoteUser2FA } from '../config/api';
 import { isScannerGuardActive } from '../utils/scanGuard';
 import { fetchAllCloudData } from '../utils/sheetsSync';
 import { ROLE_LABELS, cacheUserLocally, normalizeRemoteUser } from '../utils/remoteUser';
@@ -405,6 +405,15 @@ export const FamilyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   });
 
   const [twoFactorEnabled, setTwoFactorEnabledState] = useState<boolean>(() => {
+    try {
+      const profile = JSON.parse(localStorage.getItem('app-user-profile') || '{}');
+      const email = profile.email ? String(profile.email).toLowerCase().trim() : '';
+      if (email) {
+        return localStorage.getItem(`app-2fa-${email}`) === 'true' || Boolean(profile.twoFactorEnabled);
+      }
+    } catch {
+      // ignore
+    }
     return localStorage.getItem('app-2fa-enabled') === 'true';
   });
 
@@ -917,6 +926,36 @@ export const FamilyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           (u.personalId && userProfile.personalId && u.personalId === userProfile.personalId),
       );
       if (currentRemote) {
+        const emailKey = String(userProfile.email || currentRemote.email || '').toLowerCase().trim();
+        const remoteTotpEnabled = Boolean(currentRemote.twoFactorEnabled);
+        const remoteTotpSecret = String(currentRemote.totpSecret || '').trim();
+        let resolvedTotpEnabled = twoFactorEnabled;
+        let resolvedTotpSecret = String(totpSecret || '').trim();
+
+        // Локально включённый 2FA (до облачной синхронизации) выгружаем в таблицу.
+        if (resolvedTotpEnabled && resolvedTotpSecret && (!remoteTotpEnabled || !remoteTotpSecret)) {
+          await updateRemoteUser2FA({
+            email: emailKey,
+            userId: userProfile.id,
+            personalId: userProfile.personalId,
+            enabled: true,
+            secret: resolvedTotpSecret,
+          });
+        } else if (remoteTotpEnabled) {
+          resolvedTotpEnabled = true;
+          resolvedTotpSecret = remoteTotpSecret || resolvedTotpSecret;
+        }
+
+        if (resolvedTotpSecret) {
+          setTotpSecretState(resolvedTotpSecret);
+          if (emailKey) localStorage.setItem(`app-2fa-secret-${emailKey}`, resolvedTotpSecret);
+        }
+        if (resolvedTotpEnabled !== twoFactorEnabled) {
+          setTwoFactorEnabledState(resolvedTotpEnabled);
+          localStorage.setItem('app-2fa-enabled', String(resolvedTotpEnabled));
+        }
+        if (emailKey) localStorage.setItem(`app-2fa-${emailKey}`, String(resolvedTotpEnabled));
+
         setUserProfile((prev) => ({
           ...prev,
           id: currentRemote.id || prev.id,
@@ -929,6 +968,7 @@ export const FamilyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             currentRemote.familyName && currentRemote.familyName !== 'Моя семья'
               ? currentRemote.familyName
               : prev.familyName,
+          twoFactorEnabled: resolvedTotpEnabled,
         }));
       }
 
@@ -1014,6 +1054,7 @@ export const FamilyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         familyRole: u.familyRole || 'head',
         familyName: u.familyName || 'Моя семья',
         googleConnected: u.registeredMethod === 'google',
+        twoFactorEnabled: Boolean(u.twoFactorEnabled ?? (String(u['TOTP_Включен'] ?? '').toLowerCase() === 'true')),
       };
 
       const memberRole = (['head', 'spouse', 'parent', 'child'].includes(profile.familyRole)
@@ -1065,9 +1106,17 @@ export const FamilyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       localStorage.setItem('app-active-member-id', member.id);
       localStorage.setItem('app-expenses-list', JSON.stringify([]));
       localStorage.removeItem('app-last-analysis');
-      const user2fa = Boolean(profile.twoFactorEnabled) || localStorage.getItem(`app-2fa-${profile.email.toLowerCase()}`) === 'true';
+      const remoteTotpSecret = String(u.totpSecret ?? u['TOTP_Секрет'] ?? '').trim();
+      const emailKey = profile.email.toLowerCase().trim();
+      const storedSecret = remoteTotpSecret || localStorage.getItem(`app-2fa-secret-${emailKey}`) || '';
+      const user2fa =
+        Boolean(profile.twoFactorEnabled) || localStorage.getItem(`app-2fa-${emailKey}`) === 'true';
       setTwoFactorEnabledState(user2fa);
       localStorage.setItem('app-2fa-enabled', String(user2fa));
+      if (storedSecret) {
+        setTotpSecretState(storedSecret);
+        localStorage.setItem(`app-2fa-secret-${emailKey}`, storedSecret);
+      }
       return true;
     }
 
