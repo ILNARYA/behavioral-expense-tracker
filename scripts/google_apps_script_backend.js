@@ -478,8 +478,8 @@ function handleSendVerificationCode(ss, targetEmail, otpCode, userName, purpose)
   // Заголовок и текст письма в зависимости от назначения
   var isReset = (purpose === 'reset_password' || purpose === 'reset_pin' || purpose === 'pin_reset');
   var subject = isReset 
-    ? 'Код сброса доступа (PIN / пароль): ' + code + ' — Здоровье & Финансы' 
-    : 'Код подтверждения: ' + code + ' — Здоровье & Финансы';
+    ? 'Код сброса доступа (PIN / пароль): ' + code + ' — Контроль Расходов' 
+    : 'Код подтверждения: ' + code + ' — Контроль Расходов';
 
   var purposeDesc = isReset
     ? 'Вы запросили сброс PIN-кода или пароля для доступа в семейный кабинет.'
@@ -492,8 +492,8 @@ function handleSendVerificationCode(ss, targetEmail, otpCode, userName, purpose)
         '<div style="width: 48px; height: 48px; margin: 0 auto 12px; background: #7c3aed; border-radius: 14px; display: flex; align-items: center; justify-content: center; color: #ffffff; font-size: 24px; font-weight: bold; line-height: 48px;">' +
           '❤' +
         '</div>' +
-        '<h2 style="color: #7c3aed; margin: 0; font-size: 22px; font-weight: 800;">Здоровье & Финансы</h2>' +
-        '<p style="color: #64748b; font-size: 13px; margin: 4px 0 0;">Единый семейный медицинский хаб</p>' +
+        '<h2 style="color: #7c3aed; margin: 0; font-size: 22px; font-weight: 800;">Контроль Расходов</h2>' +
+        '<p style="color: #64748b; font-size: 13px; margin: 4px 0 0;">Семейный трекер бюджета</p>' +
       '</div>' +
       '<p style="font-size: 14px; color: #334155; line-height: 1.5; margin-bottom: 16px;">' +
         greeting + ' ' + purposeDesc +
@@ -513,7 +513,7 @@ function handleSendVerificationCode(ss, targetEmail, otpCode, userName, purpose)
       '</p>' +
       '<hr style="border: none; border-top: 1px solid #f1f5f9; margin: 24px 0 16px;" />' +
       '<p style="font-size: 11px; color: #94a3b8; text-align: center; margin: 0;">' +
-        'Безопасность медицинских данных · 152-ФЗ · AES-256 GCM' +
+        'Безопасность данных · 152-ФЗ · AES-256 GCM' +
       '</p>' +
     '</div>';
 

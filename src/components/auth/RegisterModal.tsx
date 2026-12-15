@@ -34,10 +34,8 @@ export const RegisterModal: React.FC<Props> = ({ isOpen, onClose }) => {
     });
 
     setSavedSuccess(true);
-    setTimeout(() => {
-      setSavedSuccess(false);
-      onClose();
-    }, 1200);
+    onClose();
+    setTimeout(() => setSavedSuccess(false), 0);
   };
 
   return (

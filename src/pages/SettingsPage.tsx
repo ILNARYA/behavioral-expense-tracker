@@ -17,7 +17,7 @@ import { TwoFactorAuthModal } from '../components/security/TwoFactorAuthModal';
 import { RegisterModal } from '../components/auth/RegisterModal';
 import { InviteMemberModal } from '../components/family/InviteMemberModal';
 import { AddChildModal } from '../components/family/AddChildModal';
-import { formatCurrency, formatYears } from '../utils/formatters';
+import { formatCurrency } from '../utils/formatters';
 import { formatMonthLabel } from '../utils/months';
 import { getCategory } from '../data/categories';
 import { DEFAULT_APPS_SCRIPT_URL } from '../config/api';
@@ -417,19 +417,19 @@ const SettingsPage: React.FC = () => {
 
       {/* 1. Семейный кабинет (Family Cabinet) */}
       <div className="bg-white dark:bg-[#161b26] rounded-3xl p-4.5 shadow-sm border border-purple-100/60 dark:border-purple-500/20 card-animate transition-colors w-full overflow-hidden">
-        <div className="flex items-start justify-between gap-2 mb-3">
+        <div className="flex flex-col gap-2.5 mb-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="flex items-center gap-2 min-w-0 flex-1">
             <div className="w-8 h-8 rounded-xl bg-purple-50 dark:bg-purple-950/60 flex items-center justify-center text-purple-700 dark:text-purple-400 flex-shrink-0">
               <Users size={16} />
             </div>
             <div className="min-w-0 flex-1">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-gray-900 dark:text-white truncate">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-gray-900 dark:text-white leading-tight break-words">
                 {familyName} ({members.length})
               </h3>
               <p className="text-[10px] text-gray-400 truncate">Семейная группа</p>
             </div>
           </div>
-          <div className="flex items-center gap-1.5 flex-shrink-0">
+          <div className="flex items-center gap-1.5 flex-wrap self-end sm:self-auto sm:flex-shrink-0">
             <button
               onClick={() => setShowInviteModal(true)}
               className="text-[10px] font-bold text-purple-700 dark:text-purple-300 bg-purple-50 dark:bg-purple-950/60 px-2.5 py-1 rounded-xl hover:bg-purple-100 transition-colors flex items-center gap-1 border border-purple-200/50 dark:border-purple-800/50"
@@ -511,7 +511,7 @@ const SettingsPage: React.FC = () => {
                       </span>
                     </div>
                     <p className="text-[10px] text-gray-400 dark:text-gray-400 truncate mt-0.5">
-                      {formatYears(2026 - m.birthYear)} · {familyIdLabel(m.personalId)}
+                      {familyIdLabel(m.personalId)}
                     </p>
                   </div>
                 </div>
@@ -647,8 +647,8 @@ const SettingsPage: React.FC = () => {
             <div className="flex items-center gap-2.5 min-w-0">
               <EyeOff size={17} className="text-purple-600 dark:text-purple-400 flex-shrink-0" />
               <div className="min-w-0">
-                <div className="flex items-center gap-1.5">
-                  <p className="text-xs font-bold text-gray-900 dark:text-white truncate">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <p className="text-xs font-bold text-gray-900 dark:text-white leading-snug">
                     Приватный режим в семье
                   </p>
                   <span className="text-[9px] font-mono font-bold px-1.5 py-0.2 rounded bg-purple-100 dark:bg-purple-900/60 text-purple-700 dark:text-purple-300">

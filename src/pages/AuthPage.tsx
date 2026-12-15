@@ -28,9 +28,6 @@ const FAMILY_ROLE_OPTIONS: { value: FamilyRole; label: string }[] = [
   { value: 'child', label: 'Ребёнок' },
 ];
 
-const LOCAL_BACKEND_NOTICE =
-  'Бэкенд не подключён — аккаунт создан локально, подключить Google Таблицу можно в Настройках';
-
 export const AuthPage: React.FC = () => {
   const navigate = useNavigate();
   const { login, register, loadDemoData, totpSecret, appsScriptUrl, setAppsScriptUrl } = useFamily();
@@ -341,7 +338,6 @@ export const AuthPage: React.FC = () => {
   const completeLocalRegistration = (
     cleanEmail: string,
     method: 'email_local' | 'email_otp' | 'google',
-    notice?: string,
   ) => {
     const firstName = regFirstName.trim();
     const lastName = regLastName.trim();
@@ -371,18 +367,22 @@ export const AuthPage: React.FC = () => {
     }
 
     if (isBackendConfigured) {
-      void appendUserToRemoteSheet(newUserRecord);
+      setTimeout(() => {
+        void appendUserToRemoteSheet(newUserRecord);
+      }, 600);
     }
 
     register(newUserRecord);
     setDuplicatePromptEmail(null);
     setCodeError(null);
     setIsSendingCode(false);
-    setSuccessToast(notice || `🎉 Личный кабинет создан! Добро пожаловать, ${firstName}!`);
+    setMode('welcome');
+    setRegStep('form');
+    setSuccessToast('Аккаунт создан');
     setTimeout(() => {
       setSuccessToast(null);
-      navigate('/');
-    }, method === 'email_local' ? 1800 : 500);
+      navigate('/', { replace: true });
+    }, 500);
   };
 
   // Registration submit (email OTP when backend is available, local account otherwise)
@@ -422,7 +422,7 @@ export const AuthPage: React.FC = () => {
     }
 
     if (!getAppsScriptUrl()) {
-      completeLocalRegistration(cleanEmail, 'email_local', LOCAL_BACKEND_NOTICE);
+      completeLocalRegistration(cleanEmail, 'email_local');
       return;
     }
 
@@ -443,7 +443,7 @@ export const AuthPage: React.FC = () => {
         setDuplicatePromptEmail(cleanEmail);
         return;
       }
-      completeLocalRegistration(cleanEmail, 'email_local', LOCAL_BACKEND_NOTICE);
+      completeLocalRegistration(cleanEmail, 'email_local');
       return;
     }
 
@@ -464,7 +464,7 @@ export const AuthPage: React.FC = () => {
     const result = await sendVerificationCodeOtp(cleanEmail, generatedOtp);
 
     if (!result.success) {
-      completeLocalRegistration(cleanEmail, 'email_local', LOCAL_BACKEND_NOTICE);
+      completeLocalRegistration(cleanEmail, 'email_local');
       return;
     }
 
@@ -486,11 +486,7 @@ export const AuthPage: React.FC = () => {
     }
 
     const cleanEmail = regEmail.trim().toLowerCase();
-    completeLocalRegistration(
-      cleanEmail,
-      'email_otp',
-      `🎉 Email подтверждён! Добро пожаловать, ${regFirstName.trim()}!`,
-    );
+    completeLocalRegistration(cleanEmail, 'email_otp');
   };
 
   // Password Recovery Handlers

@@ -368,7 +368,13 @@ export const FamilyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const [invites, setInvites] = useState<FamilyInvite[]>(() => {
     const saved = localStorage.getItem('app-family-invites');
-    if (saved) return JSON.parse(saved);
+    if (saved) {
+      const parsed = JSON.parse(saved);
+      if (localStorage.getItem('app-is-demo') !== 'true' && Array.isArray(parsed)) {
+        return parsed.filter((inv: FamilyInvite) => inv.id !== 'inv_dmitriy');
+      }
+      return parsed;
+    }
     const isDemo = localStorage.getItem('app-is-demo') === 'true';
     return isDemo ? defaultInvites : [];
   });
@@ -948,6 +954,7 @@ export const FamilyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       clearFinanceForAnotherAccount(profile);
       setUserProfile(profile);
       setMembers([member]);
+      setInvites([]);
       setActiveMemberId(member.id);
       setFamilyNameState(profile.familyName);
       setIsAuthenticatedState(true);
@@ -1092,6 +1099,7 @@ export const FamilyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       inviteStatus: 'active',
     };
     setMembers([newMember]);
+    setInvites([]);
     setActiveMemberId(newMember.id);
     setFamilyNameState('Моя семья');
     setIsAuthenticatedState(true);
