@@ -16,6 +16,34 @@ export const getAppsScriptUrl = (): string => {
   return DEFAULT_APPS_SCRIPT_URL;
 };
 
+const DEMO_ACCOUNT_EMAILS = new Set([
+  'alex.ivanov@example.com',
+  'elena.ivanova@example.com',
+  'dmitriy.smirnov@example.com',
+  'demo.family@gmail.com',
+]);
+
+const isDemoRecord = (user: any): boolean => {
+  if (user?.isDemo === false) return false;
+  return (
+    user?.isDemo === true ||
+    String(user?.id || '').startsWith('demo') ||
+    DEMO_ACCOUNT_EMAILS.has(String(user?.email || '').trim().toLowerCase())
+  );
+};
+
+const REQUEST_TIMEOUT_MS = 8000;
+
+const fetchWithTimeout = async (url: string, init?: RequestInit): Promise<Response> => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
 export const saveAppsScriptUrl = (url: string): void => {
   try {
     const clean = url.trim();
@@ -53,8 +81,9 @@ export interface RemoteUserRecord {
  */
 export async function fetchRemoteUsers(): Promise<RemoteUserRecord[]> {
   const url = getAppsScriptUrl();
+  if (!url) return [];
   try {
-    const res = await fetch(`${url}?table=users`, {
+    const res = await fetchWithTimeout(`${url}?table=users`, {
       method: 'GET',
     });
     if (!res.ok) return [];
@@ -79,18 +108,21 @@ export async function findUserByEmail(email: string): Promise<RemoteUserRecord |
   try {
     const localRegistry = JSON.parse(localStorage.getItem('app-users-registry-db') || '[]');
     const localMatch = localRegistry.find(
-      (u: any) => u.email?.toLowerCase() === cleanEmail || u.personalId?.toLowerCase() === cleanEmail
+      (u: any) =>
+        !isDemoRecord(u) &&
+        (u.email?.toLowerCase() === cleanEmail || u.personalId?.toLowerCase() === cleanEmail)
     );
     if (localMatch) return localMatch;
   } catch {
     // ignore
   }
 
-  // 2. Check remote Google Sheet
+  // 2. Check remote Google Sheet only when a backend is configured
+  if (!getAppsScriptUrl()) return null;
   const remoteUsers = await fetchRemoteUsers();
   const remoteMatch = remoteUsers.find((u) => {
     const uEmail = (u.Email || u.email || '').toString().toLowerCase().trim();
-    return uEmail === cleanEmail;
+    return !isDemoRecord(u) && uEmail === cleanEmail;
   });
 
   return remoteMatch || null;
@@ -106,19 +138,19 @@ export async function appendUserToRemoteSheet(user: {
   lastName: string;
   middleName?: string;
   email: string;
-  birthYear?: number;
-  gender?: string;
-  height?: number;
-  weight?: number;
-  bmi?: number;
-  bloodType?: string;
-  policyOMS?: string;
   familyRole?: string;
   familyName?: string;
   password?: string;
 }): Promise<boolean> {
   const url = getAppsScriptUrl();
+  if (!url) return false;
   try {
+    const roleLabels: Record<string, string> = {
+      head: 'Глава семьи',
+      spouse: 'Супруг(а)',
+      parent: 'Родственник / Родитель',
+      child: 'Ребёнок',
+    };
     const payload = {
       action: 'verifyAndRegister',
       email: user.email.toLowerCase().trim(),
@@ -130,15 +162,8 @@ export async function appendUserToRemoteSheet(user: {
         'Фамилия': user.lastName,
         'Имя': user.firstName,
         'Отчество': user.middleName || '',
-        'Роль_в_семье': user.familyRole || 'Глава семьи',
+        'Роль_в_семье': roleLabels[user.familyRole || ''] || user.familyRole || 'Глава семьи',
         'Email': user.email.toLowerCase().trim(),
-        'Год_рождения': user.birthYear || 1995,
-        'Пол': user.gender === 'female' ? 'Женский' : 'Мужской',
-        'Рост_см': user.height || 175,
-        'Вес_кг': user.weight || 70,
-        'ИМТ': user.bmi || 22.9,
-        'Группа_крови': user.bloodType || 'A(II) Rh+',
-        'Полис_ОМС': user.policyOMS || '1694 0000 0000 0000',
         'Дата_регистрации': new Date().toISOString(),
       },
       profile: {
@@ -152,11 +177,12 @@ export async function appendUserToRemoteSheet(user: {
       },
     };
 
-    const res = await fetch(url, {
+    const res = await fetchWithTimeout(url, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
       body: JSON.stringify(payload),
     });
+    if (!res.ok) return false;
 
     const data = await res.json();
     return Boolean(data && data.success);
@@ -173,12 +199,14 @@ export async function deleteRemoteUser(email: string): Promise<boolean> {
   const cleanEmail = email.trim().toLowerCase();
   if (!cleanEmail) return false;
   const url = getAppsScriptUrl();
+  if (!url) return false;
   try {
-    const res = await fetch(url, {
+    const res = await fetchWithTimeout(url, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
       body: JSON.stringify({ action: 'deleteUser', email: cleanEmail }),
     });
+    if (!res.ok) return false;
     const data = await res.json();
     return Boolean(data && data.success);
   } catch (err) {
@@ -194,8 +222,9 @@ export async function sendPasswordResetOtp(email: string, code: string): Promise
   const cleanEmail = email.trim().toLowerCase();
   if (!cleanEmail) return { success: false, error: 'INVALID_EMAIL' };
   const url = getAppsScriptUrl();
+  if (!url) return { success: false, error: 'BACKEND_NOT_CONFIGURED' };
   try {
-    const res = await fetch(url, {
+    const res = await fetchWithTimeout(url, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
       body: JSON.stringify({
@@ -205,10 +234,11 @@ export async function sendPasswordResetOtp(email: string, code: string): Promise
         purpose: 'reset_password',
       }),
     });
+    if (!res.ok) return { success: false, error: `HTTP_${res.status}` };
     const data = await res.json();
     if (!data.success && data.error === 'USER_NOT_FOUND') {
       // Fallback: send as standard verification code so older GAS deployments still dispatch
-      const fallbackRes = await fetch(url, {
+      const fallbackRes = await fetchWithTimeout(url, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
         body: JSON.stringify({
@@ -218,6 +248,7 @@ export async function sendPasswordResetOtp(email: string, code: string): Promise
           purpose: 'pin_reset',
         }),
       });
+      if (!fallbackRes.ok) return { success: false, error: `HTTP_${fallbackRes.status}` };
       return await fallbackRes.json();
     }
     return data;
@@ -234,8 +265,9 @@ export async function sendPinResetOtp(email: string, code: string): Promise<{ su
   const cleanEmail = email.trim().toLowerCase();
   if (!cleanEmail) return { success: false, error: 'INVALID_EMAIL' };
   const url = getAppsScriptUrl();
+  if (!url) return { success: false, error: 'BACKEND_NOT_CONFIGURED' };
   try {
-    const res = await fetch(url, {
+    const res = await fetchWithTimeout(url, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
       body: JSON.stringify({
@@ -245,10 +277,11 @@ export async function sendPinResetOtp(email: string, code: string): Promise<{ su
         purpose: 'pin_reset',
       }),
     });
+    if (!res.ok) return { success: false, error: `HTTP_${res.status}` };
     const data = await res.json();
     if (!data.success) {
       // Fallback to sendVerificationCode
-      const fallbackRes = await fetch(url, {
+      const fallbackRes = await fetchWithTimeout(url, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
         body: JSON.stringify({
@@ -258,6 +291,7 @@ export async function sendPinResetOtp(email: string, code: string): Promise<{ su
           purpose: 'pin_reset',
         }),
       });
+      if (!fallbackRes.ok) return { success: false, error: `HTTP_${fallbackRes.status}` };
       return await fallbackRes.json();
     }
     return data;
@@ -268,14 +302,49 @@ export async function sendPinResetOtp(email: string, code: string): Promise<{ su
 }
 
 /**
+ * Send 6-digit OTP for email registration via Google Apps Script
+ */
+export async function sendVerificationCodeOtp(email: string, code: string): Promise<{ success: boolean; error?: string; message?: string }> {
+  const cleanEmail = email.trim().toLowerCase();
+  if (!cleanEmail) return { success: false, error: 'INVALID_EMAIL' };
+  const url = getAppsScriptUrl();
+  if (!url) return { success: false, error: 'BACKEND_NOT_CONFIGURED' };
+  try {
+    const res = await fetchWithTimeout(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        action: 'sendVerificationCode',
+        email: cleanEmail,
+        code,
+      }),
+    });
+    if (!res.ok) return { success: false, error: `HTTP_${res.status}` };
+    const data = await res.json();
+    if (data && data.success === false && data.error === 'USER_ALREADY_EXISTS') {
+      return { success: false, error: 'USER_ALREADY_EXISTS' };
+    }
+    return {
+      success: Boolean(data && data.success),
+      error: data?.error,
+      message: data?.message,
+    };
+  } catch (err: any) {
+    console.warn('sendVerificationCodeOtp error:', err);
+    return { success: false, error: err?.name === 'AbortError' ? 'TIMEOUT' : 'NETWORK_ERROR' };
+  }
+}
+
+/**
  * Reset user password in remote Google Sheet
  */
 export async function resetRemoteUserPassword(email: string, newPassword: string): Promise<boolean> {
   const cleanEmail = email.trim().toLowerCase();
   if (!cleanEmail || !newPassword) return false;
   const url = getAppsScriptUrl();
+  if (!url) return false;
   try {
-    const res = await fetch(url, {
+    const res = await fetchWithTimeout(url, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
       body: JSON.stringify({
@@ -284,6 +353,7 @@ export async function resetRemoteUserPassword(email: string, newPassword: string
         newPassword,
       }),
     });
+    if (!res.ok) return false;
     const data = await res.json();
     return Boolean(data && data.success);
   } catch (err) {

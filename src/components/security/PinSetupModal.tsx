@@ -127,20 +127,30 @@ export const PinSetupModal: React.FC<Props> = ({ isOpen, onClose, onSuccess }) =
   };
 
   const handleSendOtp = async () => {
-    const targetEmail = userProfile.email || 'yamayev2010@yandex.ru';
+    const targetEmail = (userProfile.email || '').trim();
+    if (!targetEmail) {
+      setError('Укажите Email в профиле — без него восстановление PIN недоступно.');
+      return;
+    }
     setIsSendingOtp(true);
     setError(null);
     const gen = Math.floor(100000 + Math.random() * 900000).toString();
     setOtpCode(gen);
 
     try {
-      await sendPinResetOtp(targetEmail, gen);
+      const result = await sendPinResetOtp(targetEmail, gen);
+      if (!result.success) {
+        setError('Не удалось отправить код. Проверьте подключение Google Script в Настройках.');
+        return;
+      }
       setOtpSent(true);
       setOtpCountdown(60);
     } catch (err: any) {
       console.warn('PIN reset OTP error:', err);
+      setError('Не удалось отправить код. Проверьте подключение Google Script в Настройках.');
+    } finally {
+      setIsSendingOtp(false);
     }
-    setIsSendingOtp(false);
   };
 
   const handleVerifyOtp = () => {
@@ -212,7 +222,9 @@ export const PinSetupModal: React.FC<Props> = ({ isOpen, onClose, onSuccess }) =
               </p>
               <p className="text-[11px] text-gray-500 dark:text-gray-400 leading-snug">
                 Мы отправим 6-значный код безопасности на адрес{' '}
-                <span className="font-bold text-purple-700 dark:text-purple-300">{userProfile.email}</span>
+                <span className="font-bold text-purple-700 dark:text-purple-300">
+                  {userProfile.email || 'Email не указан'}
+                </span>
               </p>
             </div>
 

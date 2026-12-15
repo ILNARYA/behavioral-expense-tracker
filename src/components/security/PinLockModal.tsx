@@ -1,9 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import {
-  ShieldCheck, Delete, HeartPulse, X, Mail, KeyRound,
+  ShieldCheck, Delete, X, Mail, KeyRound, LogOut,
   Check, AlertCircle, Loader2
 } from 'lucide-react';
-import { useFamily } from '../../context/FamilyContext';
+import { useFamily, DEMO_PIN } from '../../context/FamilyContext';
 import { sendPinResetOtp } from '../../config/api';
 
 export const PinLockModal: React.FC = () => {
@@ -14,17 +14,19 @@ export const PinLockModal: React.FC = () => {
     activeMember,
     userProfile,
     setPinCode,
-    setIsPinSet
+    setIsPinSet,
+    isDemoMode,
+    logout,
+    pinCode
   } = useFamily();
 
   const [enteredPin, setEnteredPin] = useState<string>('');
   const [errorShake, setErrorShake] = useState<boolean>(false);
-  const [showEmergency, setShowEmergency] = useState<boolean>(false);
 
   // Recovery modal state
   const [showRecovery, setShowRecovery] = useState<boolean>(false);
   const [recoveryStep, setRecoveryStep] = useState<'request' | 'verify' | 'new_pin'>('request');
-  const [recoveryEmail, setRecoveryEmail] = useState<string>(() => userProfile?.email || 'yamayev2010@yandex.ru');
+  const [recoveryEmail, setRecoveryEmail] = useState<string>(() => userProfile?.email || '');
   const [generatedCode, setGeneratedCode] = useState<string>('');
   const [enteredCode, setEnteredCode] = useState<string>('');
   const [newPinValue, setNewPinValue] = useState<string>('');
@@ -86,7 +88,7 @@ export const PinLockModal: React.FC = () => {
     setEnteredCode('');
     setRecoveryError(null);
     setRecoverySuccess(null);
-    const emailToUse = userProfile?.email || recoveryEmail || 'yamayev2010@yandex.ru';
+    const emailToUse = userProfile?.email || recoveryEmail || '';
     setRecoveryEmail(emailToUse);
   };
 
@@ -105,16 +107,17 @@ export const PinLockModal: React.FC = () => {
     setGeneratedCode(otp);
 
     try {
-      await sendPinResetOtp(cleanEmail, otp);
+      const result = await sendPinResetOtp(cleanEmail, otp);
+      if (!result.success) {
+        setRecoveryError('Не удалось отправить код. Проверьте подключение Google Script в Настройках.');
+        return;
+      }
       setRecoverySuccess(`📧 Код сброса отправлен на ${cleanEmail}`);
       setRecoveryStep('verify');
       setCountdown(60);
     } catch (err: any) {
       console.warn('sendPinResetOtp notice:', err);
-      // Fallback
-      setRecoverySuccess(`📧 Код отправлен на ${cleanEmail}`);
-      setRecoveryStep('verify');
-      setCountdown(60);
+      setRecoveryError('Не удалось отправить код. Проверьте подключение Google Script в Настройках.');
     } finally {
       setIsSendingCode(false);
     }
@@ -238,7 +241,7 @@ export const PinLockModal: React.FC = () => {
           </button>
         </div>
 
-        {/* Bottom Actions: Forgot PIN + Emergency Sheet */}
+        {/* Bottom Actions: Forgot PIN + Demo hint */}
         <div className="mt-2 flex flex-col items-center gap-1.5 text-center">
           <button
             onClick={handleOpenRecovery}
@@ -248,13 +251,27 @@ export const PinLockModal: React.FC = () => {
             <span>Забыли PIN-код? Восстановить по Email</span>
           </button>
 
-          <button
-            onClick={() => setShowEmergency(true)}
-            className="text-xs text-rose-400/90 hover:text-rose-300 font-semibold flex items-center gap-1.5 underline px-3 py-1"
-          >
-            <HeartPulse size={14} />
-            <span>Экстренная медицинская карта</span>
-          </button>
+          {isDemoMode && (
+            <div className="mt-1 w-full max-w-[300px] rounded-2xl bg-white/5 border border-purple-400/30 p-2.5">
+              {pinCode === DEMO_PIN && (
+                <p className="text-[11px] text-purple-200">
+                  Демо-режим: PIN-код по умолчанию{' '}
+                  <span className="font-mono font-black text-white">{DEMO_PIN}</span>
+                </p>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  logout();
+                  unlockDirectly();
+                }}
+                className="mt-1 inline-flex items-center gap-1.5 text-[11px] font-bold text-white underline hover:text-purple-200"
+              >
+                <LogOut size={12} />
+                <span>Выйти / Сменить профиль</span>
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -405,73 +422,6 @@ export const PinLockModal: React.FC = () => {
                 </button>
               </form>
             )}
-          </div>
-        </div>
-      )}
-
-      {/* Emergency Sheet Modal (Accessible without unlocking) */}
-      {showEmergency && (
-        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/80 backdrop-blur-md p-4 animate-fade-in">
-          <div className="w-full max-w-[360px] bg-[#161b26] border border-rose-500/40 rounded-3xl p-5 text-white shadow-2xl space-y-3">
-            <div className="flex items-center justify-between border-b border-rose-500/30 pb-2.5">
-              <div className="flex items-center gap-2 text-rose-400 font-black text-sm">
-                <HeartPulse size={20} />
-                <span>ЭКСТРЕННАЯ КАРТА</span>
-              </div>
-              <button
-                onClick={() => setShowEmergency(false)}
-                className="w-7 h-7 rounded-full bg-white/10 flex items-center justify-center text-gray-400"
-              >
-                <X size={15} />
-              </button>
-            </div>
-
-            <div className="space-y-2 text-xs">
-              <div className="bg-white/5 p-2.5 rounded-xl">
-                <p className="text-[10px] text-gray-400">ФИО пациента:</p>
-                <p className="font-bold text-sm text-white">
-                  {activeMember.lastName} {activeMember.name}
-                </p>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                <div className="bg-white/5 p-2 rounded-xl">
-                  <p className="text-[10px] text-gray-400">Группа крови:</p>
-                  <p className="font-bold text-rose-400">{activeMember.bloodType || 'A(II) Rh+'}</p>
-                </div>
-                <div className="bg-white/5 p-2 rounded-xl">
-                  <p className="text-[10px] text-gray-400">Полис ОМС:</p>
-                  <p className="font-mono font-bold text-[11px] text-white">
-                    {activeMember.policyOMS || '1694 0000 0000 0000'}
-                  </p>
-                </div>
-              </div>
-
-              <div className="bg-rose-950/40 border border-rose-800/40 p-2.5 rounded-xl text-rose-200">
-                <p className="text-[10px] font-bold uppercase tracking-wider text-rose-400">
-                  Аллергии и непереносимости:
-                </p>
-                <p className="mt-0.5 text-xs font-medium">
-                  {activeMember.allergies?.join(', ') || 'Особых аллергий не заявлено'}
-                </p>
-              </div>
-
-              <div className="bg-white/5 p-2.5 rounded-xl text-gray-300">
-                <p className="text-[10px] text-gray-400 font-bold uppercase tracking-wider">
-                  Хронические заболевания / заметки:
-                </p>
-                <p className="mt-0.5 text-xs">
-                  {activeMember.chronicNotes || 'Данные не внесены'}
-                </p>
-              </div>
-            </div>
-
-            <button
-              onClick={() => setShowEmergency(false)}
-              className="w-full py-2.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-bold text-xs shadow-md mt-2"
-            >
-              Закрыть экстренную карту
-            </button>
           </div>
         </div>
       )}

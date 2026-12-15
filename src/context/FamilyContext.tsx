@@ -2,6 +2,8 @@ import React, { createContext, useContext, useState, useEffect } from 'react';
 import type { FamilyMember, UserProfile, FamilyInvite } from '../types';
 import { DEFAULT_APPS_SCRIPT_URL, getAppsScriptUrl, saveAppsScriptUrl } from '../config/api';
 
+export const DEMO_PIN = '1234';
+
 export interface GoogleAccountInfo {
   connected: boolean;
   email: string;
@@ -396,10 +398,22 @@ export const FamilyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const totpSecret = 'JBSWY3DPEHPK3PXP'; // Standard Base32 TOTP demo secret key
 
   const [isLocked, setIsLocked] = useState<boolean>(() => {
+    if (localStorage.getItem('app-is-demo') === 'true') return false;
     const pin = localStorage.getItem('app-pin-code');
     const enabled = localStorage.getItem('app-pin-enabled') === 'true';
     return Boolean(enabled && pin);
   });
+
+  /** Снимает блокировку при смене аккаунта и не даёт демо-PIN «переехать» в реальный профиль. */
+  const clearDemoPinOnExit = () => {
+    if (localStorage.getItem('app-is-demo') === 'true') {
+      localStorage.removeItem('app-pin-code');
+      localStorage.removeItem('app-pin-enabled');
+      setPinCodeState('');
+      setIsPinSetState(false);
+    }
+    setIsLocked(false);
+  };
 
   // Google Account state
   const [googleAccount, setGoogleAccount] = useState<GoogleAccountInfo>(() => {
@@ -930,6 +944,7 @@ export const FamilyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         inviteStatus: 'active',
       };
 
+      clearDemoPinOnExit();
       clearFinanceForAnotherAccount(profile);
       setUserProfile(profile);
       setMembers([member]);
@@ -960,16 +975,7 @@ export const FamilyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       ? normalizePersonalId(credentials.personalId).toLowerCase()
       : (credentials.email || '').trim().toLowerCase();
 
-    // 2. Check knownAdultRegistry (Aleksey Ivanov, Alina, etc.)
-    const foundAdult = knownAdultRegistry.find(
-      (u) => u.personalId.toLowerCase() === clean || u.email.toLowerCase() === clean
-    );
-    if (foundAdult) {
-      loginAsMember(foundAdult.personalId);
-      return true;
-    }
-
-    // 3. Check persistent database of registered users in localStorage
+    // 2. Check persistent database of registered users first (real accounts win over demo)
     try {
       const existingUsers = JSON.parse(localStorage.getItem('app-users-registry-db') || '[]');
       const registeredUser = existingUsers.find(
@@ -980,6 +986,15 @@ export const FamilyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
     } catch (e) {
       console.warn('Failed reading users registry:', e);
+    }
+
+    // 3. Check knownAdultRegistry (demo profiles)
+    const foundAdult = knownAdultRegistry.find(
+      (u) => u.personalId.toLowerCase() === clean || u.email.toLowerCase() === clean
+    );
+    if (foundAdult) {
+      loginAsMember(foundAdult.personalId);
+      return true;
     }
 
     // 4. Check currently saved profile in localStorage
@@ -1009,6 +1024,7 @@ export const FamilyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setActiveMemberId(correspondingMember.id);
       }
       setIsAuthenticatedState(true);
+      setIsLocked(false);
       localStorage.setItem('app-is-authenticated', 'true');
     }
   };
@@ -1021,8 +1037,8 @@ export const FamilyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       : 22.0;
 
     const newProfile: UserProfile = {
-      id: `user_${Date.now()}`,
-      personalId,
+      id: data.id || `user_${Date.now()}`,
+      personalId: data.personalId || personalId,
       firstName: data.firstName || 'Новый',
       lastName: data.lastName || 'Пользователь',
       middleName: data.middleName || '',
@@ -1034,14 +1050,23 @@ export const FamilyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       weight: data.weight || 70,
       bmi: bmiVal,
       bloodType: data.bloodType || 'A(II) Rh+',
-      policyOMS: data.policyOMS || '1694 0000 0000 0000',
+      policyOMS: data.policyOMS || '',
       policyDMS: data.policyDMS || '',
       avatar: `${(data.firstName || 'Н').slice(0, 1)}${(data.lastName || 'П').slice(0, 1)}`.toUpperCase(),
-      familyRole: 'head',
+      familyRole: data.familyRole || 'head',
       familyName: 'Моя семья',
       googleConnected: true,
     };
 
+    const memberRole = newProfile.familyRole as FamilyMember['role'];
+    const roleLabels: Record<FamilyMember['role'], string> = {
+      head: 'Глава семьи',
+      spouse: 'Супруг(а)',
+      child: 'Ребёнок',
+      parent: 'Родственник / Родитель',
+    };
+
+    clearDemoPinOnExit();
     setUserProfile(newProfile);
 
     // Also add to members
@@ -1050,8 +1075,8 @@ export const FamilyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       name: newProfile.firstName,
       lastName: newProfile.lastName,
       personalId: newProfile.personalId,
-      role: 'head',
-      roleLabel: 'Глава семьи',
+      role: memberRole,
+      roleLabel: roleLabels[memberRole] || 'Глава семьи',
       birthYear: newProfile.birthYear,
       gender: newProfile.gender,
       height: newProfile.height,
@@ -1134,6 +1159,7 @@ export const FamilyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       inviteStatus: 'active',
     };
 
+    clearDemoPinOnExit();
     setUserProfile(googleProfile);
     setMembers([googleMember]);
     setInvites([]);
@@ -1154,6 +1180,7 @@ export const FamilyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   };
 
   const resetToNewUser = () => {
+    clearDemoPinOnExit();
     localStorage.setItem('app-is-demo', 'false');
     setIsDemoModeState(false);
     clearFinanceStorage();
@@ -1183,6 +1210,11 @@ export const FamilyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const loadDemoData = () => {
     localStorage.setItem('app-is-demo', 'true');
     setIsDemoModeState(true);
+    localStorage.setItem('app-pin-code', DEMO_PIN);
+    localStorage.setItem('app-pin-enabled', 'true');
+    setPinCodeState(DEMO_PIN);
+    setIsPinSetState(true);
+    setIsLocked(false);
     clearFinanceStorage();
     localStorage.setItem('app-is-authenticated', 'true');
     localStorage.setItem('app-user-profile', JSON.stringify(defaultUserProfile));
@@ -1200,7 +1232,10 @@ export const FamilyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   };
 
   const logout = () => {
+    clearDemoPinOnExit();
     setIsAuthenticatedState(false);
+    setIsDemoModeState(false);
+    localStorage.setItem('app-is-demo', 'false');
     localStorage.setItem('app-is-authenticated', 'false');
   };
 

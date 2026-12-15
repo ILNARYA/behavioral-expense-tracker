@@ -2,12 +2,11 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Wallet, ShieldCheck, Lock, Mail, Eye, EyeOff,
-  Sparkles, Scale, ArrowRight, Sun, Moon,
-  CheckCircle2, X, UserPlus, Check, Loader2, KeyRound
+  Sparkles, ArrowRight, Sun, Moon,
+  CheckCircle2, X, UserPlus, Check, Loader2, KeyRound, Server
 } from 'lucide-react';
-import { useFamily, knownAdultRegistry } from '../context/FamilyContext';
+import { useFamily, knownAdultRegistry, defaultUserProfile } from '../context/FamilyContext';
 import { useTheme } from '../context/ThemeContext';
-import { formatYears } from '../utils/formatters';
 import {
   getAppsScriptUrl,
   fetchRemoteUsers,
@@ -15,14 +14,26 @@ import {
   appendUserToRemoteSheet,
   deleteRemoteUser,
   sendPasswordResetOtp,
-  resetRemoteUserPassword
+  resetRemoteUserPassword,
+  sendVerificationCodeOtp
 } from '../config/api';
 import { verifyTOTPCode } from '../utils/totp';
-import { CustomSelect, BLOOD_GROUP_OPTIONS } from '../components/common/CustomSelect';
+
+type FamilyRole = 'head' | 'spouse' | 'parent' | 'child';
+
+const FAMILY_ROLE_OPTIONS: { value: FamilyRole; label: string }[] = [
+  { value: 'head', label: 'Глава семьи' },
+  { value: 'spouse', label: 'Супруг(а)' },
+  { value: 'parent', label: 'Родственник / Родитель' },
+  { value: 'child', label: 'Ребёнок' },
+];
+
+const LOCAL_BACKEND_NOTICE =
+  'Бэкенд не подключён — аккаунт создан локально, подключить Google Таблицу можно в Настройках';
 
 export const AuthPage: React.FC = () => {
   const navigate = useNavigate();
-  const { login, register, loadDemoData, totpSecret } = useFamily();
+  const { login, register, loadDemoData, totpSecret, appsScriptUrl, setAppsScriptUrl } = useFamily();
   const { isDark, toggleTheme } = useTheme();
 
   const [mode, setMode] = useState<'welcome' | 'login' | 'register' | 'forgot_password'>('welcome');
@@ -44,15 +55,9 @@ export const AuthPage: React.FC = () => {
   const [isGooglePreAuth, setIsGooglePreAuth] = useState(false);
   const [regLastName, setRegLastName] = useState('');
   const [regFirstName, setRegFirstName] = useState('');
-  const [regMiddleName, setRegMiddleName] = useState('');
   const [regEmail, setRegEmail] = useState('');
   const [regPassword, setRegPassword] = useState('');
-  const [regBirthYear, setRegBirthYear] = useState<number | ''>(1998);
-  const [regGender, setGender] = useState<'male' | 'female'>('male');
-  const [regHeight, setRegHeight] = useState<number | ''>(175);
-  const [regWeight, setRegWeight] = useState<number | ''>(70);
-  const [regBloodType, setRegBloodType] = useState('A(II) Rh+');
-  const [regPolicyOMS, setRegPolicyOMS] = useState('');
+  const [regFamilyRole, setRegFamilyRole] = useState<FamilyRole>('head');
 
   // Email verification state for anti-spam & account security
   const [regStep, setRegStep] = useState<'form' | 'verify'>('form');
@@ -93,27 +98,18 @@ export const AuthPage: React.FC = () => {
 
   const [successToast, setSuccessToast] = useState<string | null>(null);
 
+  // Google Apps Script server settings (available before login)
+  const [showServerConfig, setShowServerConfig] = useState(false);
+  const [serverUrlInput, setServerUrlInput] = useState('');
+  const [serverConfigError, setServerConfigError] = useState<string | null>(null);
+
   // Google OAuth selection modal
   const [showGoogleModal, setShowGoogleModal] = useState(false);
   const [isEnteringCustom, setIsEnteringCustom] = useState(false);
   const [customGoogleEmail, setCustomGoogleEmail] = useState('');
   const [customGoogleName, setCustomGoogleName] = useState('');
 
-  // Real-time BMI calculation for register
-  const numHeight = Number(regHeight) || 170;
-  const numWeight = Number(regWeight) || 70;
-  const heightM = numHeight / 100;
-  const bmi = Math.round((numWeight / (heightM * heightM)) * 10) / 10;
-  const age = 2026 - (Number(regBirthYear) || 1998);
-
-  const getBmiBadge = (val: number) => {
-    if (val < 18.5) return { label: 'Дефицит веса', color: 'text-amber-600 bg-amber-50 dark:bg-amber-950/60 border-amber-200' };
-    if (val <= 24.9) return { label: 'Нормальный вес', color: 'text-emerald-700 bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200' };
-    if (val <= 29.9) return { label: 'Избыточный вес', color: 'text-amber-700 bg-amber-50 dark:bg-amber-950/60 border-amber-200' };
-    return { label: 'Ожирение', color: 'text-rose-700 bg-rose-50 dark:bg-rose-950/60 border-rose-200' };
-  };
-
-  const bmiBadge = getBmiBadge(bmi);
+  const isBackendConfigured = Boolean((getAppsScriptUrl() || appsScriptUrl || '').trim());
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -133,6 +129,22 @@ export const AuthPage: React.FC = () => {
     // 2. Check current stored profile
     const currentProfile = JSON.parse(localStorage.getItem('app-user-profile') || '{}');
     const isCurrentSaved = currentProfile.email && currentProfile.email.toLowerCase() === cleanLogin;
+
+    // Demo profile «Алексей» — enters presentation mode without PIN lock
+    const isDemoLogin =
+      !registeredUser &&
+      (cleanLogin === defaultUserProfile.email.toLowerCase() ||
+        cleanLogin === defaultUserProfile.personalId.toLowerCase() ||
+        cleanLogin === 'demo.family@gmail.com');
+    if (isDemoLogin) {
+      loadDemoData();
+      setSuccessToast('✅ Демо-режим: Алексей Иванов');
+      setTimeout(() => {
+        setSuccessToast(null);
+        navigate('/');
+      }, 350);
+      return;
+    }
 
     // 3. Check Google Apps Script backend sheet (table=users)
     let appsScriptUser: any = null;
@@ -157,11 +169,6 @@ export const AuthPage: React.FC = () => {
             familyRole: remoteMatch['Роль_в_семье'] || 'head',
             birthYear: Number(remoteMatch['Год_рождения']) || 1995,
             gender: remoteMatch['Пол'] === 'Женский' ? 'female' : 'male',
-            height: Number(remoteMatch['Рост_см']) || 175,
-            weight: Number(remoteMatch['Вес_кг']) || 70,
-            bmi: Number(remoteMatch['ИМТ']) || 22.9,
-            bloodType: remoteMatch['Группа_крови'] || 'A(II) Rh+',
-            policyOMS: remoteMatch['Полис_ОМС'] || '',
             password: remoteMatch['Пароль'] || 'pass1234',
           };
           existingUsers.push(appsScriptUser);
@@ -176,7 +183,7 @@ export const AuthPage: React.FC = () => {
 
     // STRICT VALIDATION: If user does not exist in any database
     if (!matchedUser) {
-      setSuccessToast(`❌ Пользователь «${loginId}» не зарегистрирован в базе. Пожалуйста, пройдите регистрацию анкеты.`);
+      setSuccessToast(`❌ Пользователь «${loginId}» не зарегистрирован в базе. Пожалуйста, пройдите регистрацию.`);
       setTimeout(() => setSuccessToast(null), 4000);
       return;
     }
@@ -253,8 +260,17 @@ export const AuthPage: React.FC = () => {
     setShowGoogleModal(true);
   };
 
-  const handleSelectGoogleAccount = async (email: string, name: string) => {
+  const handleDemoLogin = () => {
+    loadDemoData();
+    navigate('/');
+  };
+
+  const handleSelectGoogleAccount = async (email: string, name: string, isDemo = false) => {
     setShowGoogleModal(false);
+    if (isDemo) {
+      handleDemoLogin();
+      return;
+    }
     const cleanEmail = email.trim().toLowerCase();
 
     // Check if user already exists in local registry or remote sheet
@@ -281,11 +297,6 @@ export const AuthPage: React.FC = () => {
             familyRole: remoteMatch['Роль_в_семье'] || 'head',
             birthYear: Number(remoteMatch['Год_рождения']) || 1995,
             gender: remoteMatch['Пол'] === 'Женский' ? 'female' : 'male',
-            height: Number(remoteMatch['Рост_см']) || 175,
-            weight: Number(remoteMatch['Вес_кг']) || 70,
-            bmi: Number(remoteMatch['ИМТ']) || 22.9,
-            bloodType: remoteMatch['Группа_крови'] || 'A(II) Rh+',
-            policyOMS: remoteMatch['Полис_ОМС'] || '',
           };
           existingUsers.push(userRecord);
           localStorage.setItem('app-users-registry-db', JSON.stringify(existingUsers));
@@ -314,7 +325,7 @@ export const AuthPage: React.FC = () => {
         navigate('/');
       }, 450);
     } else {
-      // New user: pre-fill questionnaire and require health profile creation
+      // New user: pre-fill the registration form
       const parts = name.trim().split(' ');
       setRegFirstName(parts[0] || '');
       setRegLastName(parts.length > 1 ? parts.slice(1).join(' ') : 'Семья');
@@ -322,12 +333,59 @@ export const AuthPage: React.FC = () => {
       setIsGooglePreAuth(true);
       setMode('register');
       setRegStep('form');
-      setSuccessToast(`👋 Google аккаунт (${email}) подтверждён! Заполните анкету для создания личного кабинета.`);
+      setSuccessToast(`👋 Google аккаунт (${email}) подтверждён! Заполните данные для создания личного кабинета.`);
       setTimeout(() => setSuccessToast(null), 4000);
     }
   };
 
-  // Email OTP Registration via Google Apps Script (MailApp.sendEmail)
+  const completeLocalRegistration = (
+    cleanEmail: string,
+    method: 'email_local' | 'email_otp' | 'google',
+    notice?: string,
+  ) => {
+    const firstName = regFirstName.trim();
+    const lastName = regLastName.trim();
+    const newUserRecord = {
+      id: `user_${Date.now()}`,
+      personalId: `MED-${Math.floor(1000 + Math.random() * 9000)}`,
+      email: cleanEmail,
+      name: `${firstName} ${lastName}`.trim(),
+      firstName,
+      lastName,
+      password: regPassword.trim() || (method === 'google' ? 'google_oauth_verified' : 'pass1234'),
+      familyRole: regFamilyRole,
+      familyName: 'Моя семья',
+      isDemo: false,
+      registeredAt: new Date().toISOString(),
+      registeredMethod: method,
+    };
+
+    try {
+      const existingUsers = JSON.parse(localStorage.getItem('app-users-registry-db') || '[]');
+      const list = Array.isArray(existingUsers) ? existingUsers : [];
+      const withoutSameEmail = list.filter((u: any) => u.email?.toLowerCase() !== cleanEmail);
+      withoutSameEmail.push(newUserRecord);
+      localStorage.setItem('app-users-registry-db', JSON.stringify(withoutSameEmail));
+    } catch (err) {
+      console.warn('Local registry save error:', err);
+    }
+
+    if (isBackendConfigured) {
+      void appendUserToRemoteSheet(newUserRecord);
+    }
+
+    register(newUserRecord);
+    setDuplicatePromptEmail(null);
+    setCodeError(null);
+    setIsSendingCode(false);
+    setSuccessToast(notice || `🎉 Личный кабинет создан! Добро пожаловать, ${firstName}!`);
+    setTimeout(() => {
+      setSuccessToast(null);
+      navigate('/');
+    }, method === 'email_local' ? 1800 : 500);
+  };
+
+  // Registration submit (email OTP when backend is available, local account otherwise)
   const handleRequestVerificationCode = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!regFirstName.trim() || !regLastName.trim()) {
@@ -337,20 +395,20 @@ export const AuthPage: React.FC = () => {
     }
     const cleanEmail = regEmail.trim().toLowerCase();
     if (!cleanEmail || !cleanEmail.includes('@') || !cleanEmail.includes('.')) {
-      setSuccessToast('Пожалуйста, укажите корректный Email для получения кода');
+      setSuccessToast('Пожалуйста, укажите корректный Email');
       setTimeout(() => setSuccessToast(null), 3500);
       return;
     }
 
     if (!isGooglePreAuth && (!regPassword.trim() || regPassword.trim().length < 4)) {
-      setSuccessToast('Пожалуйста, укажите надёжный пароль (минимум 4 символа)');
+      setSuccessToast('Пожалуйста, укажите пароль (минимум 4 символа)');
       setTimeout(() => setSuccessToast(null), 3500);
       return;
     }
 
     setIsSendingCode(true);
+    setDuplicatePromptEmail(null);
 
-    // Check duplicate
     const existing = await findUserByEmail(cleanEmail);
     if (existing) {
       setIsSendingCode(false);
@@ -358,44 +416,13 @@ export const AuthPage: React.FC = () => {
       return;
     }
 
-    // If pre-authenticated via Google, complete registration directly!
     if (isGooglePreAuth) {
-      const personalId = `MED-${Math.floor(1000 + Math.random() * 9000)}`;
-      const newUserRecord = {
-        id: `user_google_${Date.now()}`,
-        personalId,
-        email: cleanEmail,
-        name: `${regFirstName.trim()} ${regLastName.trim()}`,
-        firstName: regFirstName.trim(),
-        lastName: regLastName.trim(),
-        middleName: regMiddleName.trim(),
-        password: regPassword.trim() || 'google_oauth_verified',
-        birthYear: Number(regBirthYear) || 1995,
-        gender: regGender,
-        height: Number(regHeight) || 175,
-        weight: Number(regWeight) || 70,
-        bmi,
-        bloodType: regBloodType,
-        policyOMS: regPolicyOMS.trim() || '1694 0000 0000 0000',
-        familyRole: 'head' as const,
-        familyName: 'Моя семья',
-        registeredAt: new Date().toISOString(),
-        registeredMethod: 'google',
-      };
+      completeLocalRegistration(cleanEmail, 'google');
+      return;
+    }
 
-      const existingUsers = JSON.parse(localStorage.getItem('app-users-registry-db') || '[]');
-      existingUsers.push(newUserRecord);
-      localStorage.setItem('app-users-registry-db', JSON.stringify(existingUsers));
-
-      // Append to remote Google Sheets
-      appendUserToRemoteSheet(newUserRecord);
-
-      setIsSendingCode(false);
-      register(newUserRecord);
-      setSuccessToast(`🎉 Личный кабинет создан! Добро пожаловать, ${newUserRecord.firstName}!`);
-      setTimeout(() => {
-        navigate('/');
-      }, 500);
+    if (!getAppsScriptUrl()) {
+      completeLocalRegistration(cleanEmail, 'email_local', LOCAL_BACKEND_NOTICE);
       return;
     }
 
@@ -405,62 +432,47 @@ export const AuthPage: React.FC = () => {
   const dispatchOtpCode = async (cleanEmail: string) => {
     setIsSendingCode(true);
     setDuplicatePromptEmail(null);
-    const generatedOtp = Math.floor(100000 + Math.random() * 900000).toString();
-    setVerificationCode(generatedOtp);
     setCodeError(null);
 
-    try {
-      const scriptUrl = getAppsScriptUrl();
-      const response = await fetch(scriptUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({
-          action: 'sendVerificationCode',
-          email: cleanEmail,
-          code: generatedOtp,
-        }),
-      });
-      const data = await response.json();
-      if (!data.success && data.error === 'USER_ALREADY_EXISTS') {
+    const generatedOtp = Math.floor(100000 + Math.random() * 900000).toString();
+    const result = await sendVerificationCodeOtp(cleanEmail, generatedOtp);
+
+    if (!result.success) {
+      if (result.error === 'USER_ALREADY_EXISTS') {
         setIsSendingCode(false);
         setDuplicatePromptEmail(cleanEmail);
         return;
       }
-    } catch (err: any) {
-      console.warn('Apps Script email dispatch notice:', err);
+      completeLocalRegistration(cleanEmail, 'email_local', LOCAL_BACKEND_NOTICE);
+      return;
     }
 
+    setVerificationCode(generatedOtp);
     setIsSendingCode(false);
     setCountdown(60);
     setRegStep('verify');
     setSuccessToast(`📧 Код подтверждения отправлен на ${cleanEmail}`);
+    setTimeout(() => setSuccessToast(null), 4000);
   };
 
   const handleResendCode = async () => {
     const cleanEmail = regEmail.trim().toLowerCase();
-    const generatedOtp = Math.floor(100000 + Math.random() * 900000).toString();
-    setVerificationCode(generatedOtp);
     setCodeError(null);
     setIsSendingCode(true);
 
-    try {
-      const scriptUrl = getAppsScriptUrl();
-      await fetch(scriptUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({
-          action: 'sendVerificationCode',
-          email: cleanEmail,
-          code: generatedOtp,
-        }),
-      });
-    } catch (e) {
-      console.warn(e);
+    const generatedOtp = Math.floor(100000 + Math.random() * 900000).toString();
+    const result = await sendVerificationCodeOtp(cleanEmail, generatedOtp);
+
+    if (!result.success) {
+      completeLocalRegistration(cleanEmail, 'email_local', LOCAL_BACKEND_NOTICE);
+      return;
     }
 
+    setVerificationCode(generatedOtp);
     setIsSendingCode(false);
     setCountdown(60);
     setSuccessToast(`📧 Новый код отправлен на ${cleanEmail}`);
+    setTimeout(() => setSuccessToast(null), 3000);
   };
 
   const handleVerifyAndRegister = () => {
@@ -468,50 +480,17 @@ export const AuthPage: React.FC = () => {
       setCodeError('Введите полный 6-значный код безопасности.');
       return;
     }
-
     if (enteredCode.trim() !== verificationCode) {
       setCodeError('Неверный код безопасности. Проверьте код из письма или запросите новый.');
       return;
     }
 
     const cleanEmail = regEmail.trim().toLowerCase();
-    const personalId = `MED-${Math.floor(1000 + Math.random() * 9000)}`;
-
-    const newUserRecord = {
-      id: `user_${Date.now()}`,
-      personalId,
-      email: cleanEmail,
-      name: `${regFirstName.trim()} ${regLastName.trim()}`,
-      firstName: regFirstName.trim(),
-      lastName: regLastName.trim(),
-      middleName: regMiddleName.trim(),
-      password: regPassword.trim() || 'pass1234',
-      birthYear: Number(regBirthYear) || 1995,
-      gender: regGender,
-      height: Number(regHeight) || 175,
-      weight: Number(regWeight) || 70,
-      bmi,
-      bloodType: regBloodType,
-      policyOMS: regPolicyOMS.trim() || '1694 0000 0000 0000',
-      familyRole: 'head' as const,
-      familyName: 'Моя семья',
-      registeredAt: new Date().toISOString(),
-      registeredMethod: 'email_otp',
-    };
-
-    // Save to local registry
-    const existingUsers = JSON.parse(localStorage.getItem('app-users-registry-db') || '[]');
-    existingUsers.push(newUserRecord);
-    localStorage.setItem('app-users-registry-db', JSON.stringify(existingUsers));
-
-    // Append to remote Google Sheets table 'users'
-    appendUserToRemoteSheet(newUserRecord);
-
-    register(newUserRecord);
-    setSuccessToast(`🎉 Email подтвержден! Добро пожаловать, ${newUserRecord.firstName}!`);
-    setTimeout(() => {
-      navigate('/');
-    }, 500);
+    completeLocalRegistration(
+      cleanEmail,
+      'email_otp',
+      `🎉 Email подтверждён! Добро пожаловать, ${regFirstName.trim()}!`,
+    );
   };
 
   // Password Recovery Handlers
@@ -628,7 +607,7 @@ export const AuthPage: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-[#f8fafc] dark:bg-[#0b0f19] text-gray-900 dark:text-white flex flex-col justify-between p-4 max-w-[412px] mx-auto select-none transition-colors">
-      {/* Top Bar with Theme Switcher */}
+      {/* Top Bar with Server Settings & Theme Switcher */}
       <div className="flex items-center justify-between pt-1 pb-3">
         <div className="flex items-center gap-1.5">
           <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
@@ -636,13 +615,33 @@ export const AuthPage: React.FC = () => {
             Защищённый финансовый кабинет
           </span>
         </div>
-        <button
-          onClick={toggleTheme}
-          className="w-8 h-8 rounded-full bg-white dark:bg-[#1a202c] shadow-xs border border-gray-200 dark:border-gray-800 flex items-center justify-center text-gray-500 dark:text-yellow-400"
-          title="Сменить тему"
-        >
-          {isDark ? <Sun size={15} /> : <Moon size={15} />}
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setServerUrlInput(appsScriptUrl || getAppsScriptUrl() || '');
+              setServerConfigError(null);
+              setShowServerConfig(true);
+            }}
+            className="relative w-8 h-8 rounded-full bg-white dark:bg-[#1a202c] shadow-xs border border-gray-200 dark:border-gray-800 flex items-center justify-center text-gray-500 dark:text-gray-300"
+            title="Настроить сервер (Google Script)"
+            aria-label="Настроить сервер (Google Script)"
+          >
+            <Server size={15} />
+            <span
+              className={`absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full border border-white dark:border-[#0b0f19] ${
+                isBackendConfigured ? 'bg-emerald-500' : 'bg-gray-300 dark:bg-gray-600'
+              }`}
+            />
+          </button>
+          <button
+            onClick={toggleTheme}
+            className="w-8 h-8 rounded-full bg-white dark:bg-[#1a202c] shadow-xs border border-gray-200 dark:border-gray-800 flex items-center justify-center text-gray-500 dark:text-yellow-400"
+            title="Сменить тему"
+          >
+            {isDark ? <Sun size={15} /> : <Moon size={15} />}
+          </button>
+        </div>
       </div>
 
       {/* Main Content Container */}
@@ -683,7 +682,7 @@ export const AuthPage: React.FC = () => {
               <span>{mode === 'forgot_password' ? '← Назад ко входу' : '← На главный экран'}</span>
             </button>
             <span className="text-[10px] text-gray-400 font-medium">
-              {mode === 'login' ? 'Авторизация' : mode === 'forgot_password' ? 'Восстановление доступа' : 'Анкета профиля'}
+              {mode === 'login' ? 'Авторизация' : mode === 'forgot_password' ? 'Восстановление доступа' : 'Регистрация'}
             </span>
           </div>
         )}
@@ -718,13 +717,13 @@ export const AuthPage: React.FC = () => {
                   : 'text-gray-500 dark:text-gray-400 hover:text-gray-800'
               }`}
             >
-              Регистрация анкеты
+              Регистрация
             </button>
           </div>
         )}
 
-        {/* Toast: never shown on welcome screen */}
-        {successToast && mode !== 'welcome' && (
+        {/* Toast */}
+        {successToast && (
           <div className="mb-3 p-3 rounded-2xl bg-emerald-600 text-white text-xs font-bold flex items-center gap-2 animate-slide-up shadow-lg">
             <CheckCircle2 size={16} />
             <span>{successToast}</span>
@@ -813,10 +812,7 @@ export const AuthPage: React.FC = () => {
             <div className="pt-2 border-t border-gray-100 dark:border-gray-800">
               <button
                 type="button"
-                onClick={() => {
-                  loadDemoData();
-                  navigate('/');
-                }}
+                onClick={handleDemoLogin}
                 className="w-full py-2.5 px-3 rounded-2xl bg-gradient-to-r from-purple-50 to-indigo-50 dark:from-purple-950/40 dark:to-indigo-950/40 border border-purple-200/70 dark:border-purple-800/60 flex items-center justify-center gap-2 hover:bg-purple-100/50 transition-all text-xs font-bold text-purple-900 dark:text-purple-200 active:scale-98"
               >
                 <Sparkles size={14} className="text-purple-600" />
@@ -951,10 +947,7 @@ export const AuthPage: React.FC = () => {
             <div className="pt-2 border-t border-gray-100 dark:border-gray-800">
               <button
                 type="button"
-                onClick={() => {
-                  loadDemoData();
-                  navigate('/');
-                }}
+                onClick={handleDemoLogin}
                 className="w-full py-2.5 px-3 rounded-2xl bg-gradient-to-r from-purple-50 to-indigo-50 dark:from-purple-950/40 dark:to-indigo-950/40 border border-purple-200/70 dark:border-purple-800/60 flex items-center justify-center gap-2 hover:bg-purple-100/50 transition-all text-xs font-bold text-purple-900 dark:text-purple-200 active:scale-98"
               >
                 <Sparkles size={14} className="text-purple-600" />
@@ -1146,7 +1139,7 @@ export const AuthPage: React.FC = () => {
         {mode === 'register' && regStep === 'form' && (
           <form
             onSubmit={handleRequestVerificationCode}
-            className="bg-white dark:bg-[#161b26] p-4.5 rounded-3xl border border-purple-100/60 dark:border-purple-500/20 shadow-xl space-y-3 animate-fade-in text-xs max-h-[72vh] overflow-y-auto"
+            className="bg-white dark:bg-[#161b26] p-4.5 rounded-3xl border border-purple-100/60 dark:border-purple-500/20 shadow-xl space-y-3 animate-fade-in text-xs"
           >
             {isGooglePreAuth && (
               <div className="p-2.5 rounded-2xl bg-indigo-50/80 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800 flex items-center justify-between">
@@ -1162,27 +1155,27 @@ export const AuthPage: React.FC = () => {
               </div>
             )}
 
-            {/* Surname (Family verification key) */}
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <label className="text-[10px] font-bold text-gray-700 dark:text-gray-300">
-                  Фамилия (ключ семейного хаба) *
-                </label>
-                <span className="text-[9px] text-purple-600 dark:text-purple-400 font-bold">
-                  Для автодобавления детей
-                </span>
+            {!isBackendConfigured && !isGooglePreAuth && (
+              <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-[11px] text-amber-900 dark:text-amber-200 space-y-1.5">
+                <p className="font-bold">Бэкенд не подключён</p>
+                <p className="text-[10px] leading-snug text-amber-800 dark:text-amber-300">
+                  Аккаунт будет создан локально на этом устройстве — код на почту не потребуется.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setServerUrlInput(appsScriptUrl || getAppsScriptUrl() || '');
+                    setServerConfigError(null);
+                    setShowServerConfig(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 font-bold underline"
+                >
+                  <Server size={12} />
+                  <span>Настроить сервер (Google Script)</span>
+                </button>
               </div>
-              <input
-                type="text"
-                value={regLastName}
-                onChange={(e) => setRegLastName(e.target.value)}
-                placeholder="Например: Иванов"
-                className="w-full px-3 py-1.5 text-xs rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/50 dark:bg-[#1a202c] text-gray-900 dark:text-white font-bold focus:outline-none focus:ring-2 focus:ring-purple-500"
-                required
-              />
-            </div>
+            )}
 
-            {/* First Name & Middle Name */}
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <label className="text-[10px] font-bold text-gray-400 block mb-1">Имя *</label>
@@ -1191,28 +1184,26 @@ export const AuthPage: React.FC = () => {
                   value={regFirstName}
                   onChange={(e) => setRegFirstName(e.target.value)}
                   placeholder="Например: Алексей"
-                  className="w-full px-3 py-1.5 text-xs rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/50 dark:bg-[#1a202c] text-gray-900 dark:text-white font-bold"
+                  className="w-full px-3 py-1.5 text-xs rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/50 dark:bg-[#1a202c] text-gray-900 dark:text-white font-bold focus:outline-none focus:ring-2 focus:ring-purple-500"
                   required
                 />
               </div>
               <div>
-                <label className="text-[10px] font-bold text-gray-400 block mb-1">Отчество</label>
+                <label className="text-[10px] font-bold text-gray-400 block mb-1">Фамилия *</label>
                 <input
                   type="text"
-                  value={regMiddleName}
-                  onChange={(e) => setRegMiddleName(e.target.value)}
-                  placeholder="Укажите отчество (не обязательно)"
-                  className="w-full px-3 py-1.5 text-xs rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/50 dark:bg-[#1a202c] text-gray-900 dark:text-white placeholder:text-gray-400"
+                  value={regLastName}
+                  onChange={(e) => setRegLastName(e.target.value)}
+                  placeholder="Например: Иванов"
+                  className="w-full px-3 py-1.5 text-xs rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/50 dark:bg-[#1a202c] text-gray-900 dark:text-white font-bold focus:outline-none focus:ring-2 focus:ring-purple-500"
+                  required
                 />
               </div>
             </div>
 
-            {/* Email & Password */}
             <div className="grid grid-cols-2 gap-2">
               <div>
-                <label className="text-[10px] font-bold text-gray-400 block mb-1">
-                  Email (логин) *
-                </label>
+                <label className="text-[10px] font-bold text-gray-400 block mb-1">Email (логин) *</label>
                 <input
                   type="email"
                   value={regEmail}
@@ -1223,9 +1214,7 @@ export const AuthPage: React.FC = () => {
                 />
               </div>
               <div>
-                <label className="text-[10px] font-bold text-gray-400 block mb-1">
-                  Пароль для входа *
-                </label>
+                <label className="text-[10px] font-bold text-gray-400 block mb-1">Пароль *</label>
                 <input
                   type="password"
                   value={regPassword}
@@ -1237,122 +1226,21 @@ export const AuthPage: React.FC = () => {
               </div>
             </div>
 
-            {/* Birth Year & Gender */}
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="text-[10px] font-bold text-gray-400">Год рождения</label>
-                  <span className="text-[9px] text-purple-600 font-bold">{formatYears(age)}</span>
-                </div>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  maxLength={4}
-                  value={regBirthYear}
-                  onChange={(e) => {
-                    const clean = e.target.value.replace(/\D/g, '').replace(/^0+/, '');
-                    setRegBirthYear(clean === '' ? '' : Number(clean));
-                  }}
-                  placeholder="1998"
-                  className="w-full px-3 py-1.5 text-xs rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/50 dark:bg-[#1a202c] text-gray-900 dark:text-white font-bold"
-                />
-              </div>
-              <div>
-                <label className="text-[10px] font-bold text-gray-400 block mb-1">Пол</label>
-                <div className="grid grid-cols-2 gap-1 bg-gray-100 dark:bg-gray-800 p-0.5 rounded-xl">
-                  <button
-                    type="button"
-                    onClick={() => setGender('male')}
-                    className={`py-1 text-[11px] font-bold rounded-lg transition-all ${
-                      regGender === 'male' ? 'bg-white dark:bg-[#161b26] text-purple-700 shadow-xs' : 'text-gray-400'
-                    }`}
-                  >
-                    Муж
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setGender('female')}
-                    className={`py-1 text-[11px] font-bold rounded-lg transition-all ${
-                      regGender === 'female' ? 'bg-white dark:bg-[#161b26] text-purple-700 shadow-xs' : 'text-gray-400'
-                    }`}
-                  >
-                    Жен
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            {/* Height, Weight & Live BMI */}
-            <div className="p-2.5 rounded-2xl bg-purple-50/50 dark:bg-purple-950/30 border border-purple-100 dark:border-purple-900/40 space-y-1.5">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-1.5 text-purple-700 dark:text-purple-300">
-                  <Scale size={13} />
-                  <span className="text-[11px] font-bold">Рост, вес и расчёт ИМТ</span>
-                </div>
-                <span className={`text-[9px] font-extrabold px-2 py-0.5 rounded-full border ${bmiBadge.color}`}>
-                  {bmiBadge.label}
-                </span>
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="text-[9px] font-semibold text-gray-400 block">Рост (см)</label>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    maxLength={3}
-                    value={regHeight}
-                    onChange={(e) => {
-                      const clean = e.target.value.replace(/\D/g, '').replace(/^0+/, '');
-                      setRegHeight(clean === '' ? '' : Number(clean));
-                    }}
-                    placeholder="175"
-                    className="w-full px-2.5 py-1 text-xs rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-[#161b26] font-bold"
-                  />
-                </div>
-                <div>
-                  <label className="text-[9px] font-semibold text-gray-400 block">Вес (кг)</label>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    maxLength={3}
-                    value={regWeight}
-                    onChange={(e) => {
-                      const clean = e.target.value.replace(/\D/g, '').replace(/^0+/, '');
-                      setRegWeight(clean === '' ? '' : Number(clean));
-                    }}
-                    placeholder="70"
-                    className="w-full px-2.5 py-1 text-xs rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-[#161b26] font-bold"
-                  />
-                </div>
-              </div>
-              <div className="flex items-center justify-between pt-1 border-t border-purple-100 dark:border-purple-900/40 text-[10px]">
-                <span className="text-gray-500">Индекс массы тела (ИМТ):</span>
-                <span className="font-black text-purple-700 dark:text-purple-300 font-mono text-xs">
-                  {bmi} кг/м²
-                </span>
-              </div>
-            </div>
-
-            {/* Blood Type & OMS */}
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="text-[10px] font-bold text-gray-400 block mb-1">Группа крови</label>
-                <CustomSelect
-                  value={regBloodType}
-                  onChange={setRegBloodType}
-                  options={BLOOD_GROUP_OPTIONS}
-                />
-              </div>
-              <div>
-                <label className="text-[10px] font-bold text-gray-400 block mb-1">Полис ОМС</label>
-                <input
-                  type="text"
-                  value={regPolicyOMS}
-                  onChange={(e) => setRegPolicyOMS(e.target.value)}
-                  placeholder="1694 0000 0000 0000"
-                  className="w-full px-2.5 py-1.5 text-xs rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/50 dark:bg-[#1a202c] font-mono"
-                />
-              </div>
+            <div>
+              <label className="text-[10px] font-bold text-gray-400 block mb-1">
+                Роль в семье (необязательно)
+              </label>
+              <select
+                value={regFamilyRole}
+                onChange={(e) => setRegFamilyRole(e.target.value as FamilyRole)}
+                className="w-full px-3 py-1.5 text-xs rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/50 dark:bg-[#1a202c] text-gray-900 dark:text-white font-medium focus:outline-none focus:ring-2 focus:ring-purple-500"
+              >
+                {FAMILY_ROLE_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
             </div>
 
             {duplicatePromptEmail && (
@@ -1361,7 +1249,7 @@ export const AuthPage: React.FC = () => {
                   ⚠️ Пользователь «{duplicatePromptEmail}» уже зарегистрирован
                 </p>
                 <p className="text-[11px] text-amber-800 dark:text-amber-300 leading-relaxed">
-                  Вы можете выполнить вход по паролю или полностью сбросить старую запись и получить новый код подтверждения.
+                  Вы можете выполнить вход по паролю или полностью сбросить старую запись и зарегистрироваться заново.
                 </p>
                 <div className="flex gap-2 pt-1">
                   <button
@@ -1391,7 +1279,7 @@ export const AuthPage: React.FC = () => {
                     }}
                     className="flex-1 py-1.5 px-2.5 bg-amber-100 dark:bg-amber-900/60 hover:bg-amber-200 text-amber-900 dark:text-amber-200 rounded-xl text-xs font-bold transition-all border border-amber-300 dark:border-amber-700"
                   >
-                    Сбросить и выслать код
+                    {isBackendConfigured ? 'Сбросить и выслать код' : 'Сбросить и создать локально'}
                   </button>
                 </div>
               </div>
@@ -1406,14 +1294,20 @@ export const AuthPage: React.FC = () => {
                 <Loader2 size={14} className="animate-spin" />
               ) : isGooglePreAuth ? (
                 <Sparkles size={14} />
+              ) : !isBackendConfigured ? (
+                <CheckCircle2 size={14} />
               ) : (
                 <Mail size={14} />
               )}
               <span>
                 {isSendingCode
-                  ? 'Проверка и отправка...'
+                  ? isBackendConfigured && !isGooglePreAuth
+                    ? 'Отправка кода...'
+                    : 'Сохранение...'
                   : isGooglePreAuth
                   ? 'Завершить регистрацию (Google ID)'
+                  : !isBackendConfigured
+                  ? 'Создать аккаунт локально'
                   : 'Получить 6-значный код на email'}
               </span>
             </button>
@@ -1518,7 +1412,7 @@ export const AuthPage: React.FC = () => {
       <div className="pt-2 pb-1 text-center">
         <div className="flex items-center justify-center gap-1.5 text-emerald-600 dark:text-emerald-400 text-[10px] font-bold">
           <ShieldCheck size={13} />
-          <span>Шифрование AES-256 GCM · 152-ФЗ Медицинская тайна</span>
+          <span>Шифрование AES-256 GCM · 152-ФЗ Защита персональных данных</span>
         </div>
       </div>
 
@@ -1633,7 +1527,7 @@ export const AuthPage: React.FC = () => {
               {/* Option 1: Presentation Demo User */}
               <button
                 type="button"
-                onClick={() => handleSelectGoogleAccount('demo.family@gmail.com', 'Алексей Иванов')}
+                onClick={() => handleSelectGoogleAccount('demo.family@gmail.com', 'Алексей Иванов', true)}
                 className="w-full p-2.5 rounded-2xl border border-purple-200 dark:border-purple-800/60 bg-purple-50/50 dark:bg-purple-950/40 hover:bg-purple-100/60 flex items-center justify-between transition-all text-left"
               >
                 <div className="flex items-center gap-2.5 min-w-0">
@@ -1694,6 +1588,94 @@ export const AuthPage: React.FC = () => {
                 </div>
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Google Apps Script Server Settings */}
+      {showServerConfig && (
+        <div className="fixed inset-0 z-[130] flex items-center justify-center bg-black/70 backdrop-blur-sm p-4 animate-fade-in select-none">
+          <div className="w-full max-w-[360px] bg-white dark:bg-[#161b26] rounded-3xl p-5 border border-purple-500/20 shadow-2xl text-gray-900 dark:text-white space-y-3">
+            <div className="flex items-center justify-between pb-2.5 border-b border-gray-100 dark:border-gray-800">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-xl bg-purple-50 dark:bg-purple-950/60 flex items-center justify-center text-purple-700 dark:text-purple-400">
+                  <Server size={17} />
+                </div>
+                <div>
+                  <h3 className="text-sm font-black tracking-tight">Настройка сервера</h3>
+                  <p className="text-[10px] text-gray-400">Google Apps Script для синхронизации</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowServerConfig(false)}
+                className="w-7 h-7 rounded-xl bg-gray-100 dark:bg-gray-800 flex items-center justify-center text-gray-500 hover:text-gray-900"
+              >
+                <X size={15} />
+              </button>
+            </div>
+
+            <p className="text-[11px] text-gray-500 dark:text-gray-400 leading-relaxed">
+              Вставьте URL развёрнутого веб-приложения Google Apps Script (заканчивается на{' '}
+              <span className="font-mono">/exec</span>). Без него регистрация и данные сохраняются
+              только на этом устройстве.
+            </p>
+
+            <div>
+              <label className="text-[10px] font-bold text-gray-400 block mb-1">
+                URL веб-приложения
+              </label>
+              <input
+                type="url"
+                value={serverUrlInput}
+                onChange={(e) => {
+                  setServerUrlInput(e.target.value);
+                  if (serverConfigError) setServerConfigError(null);
+                }}
+                placeholder="https://script.google.com/macros/s/.../exec"
+                className="w-full px-3 py-2 text-xs rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/50 dark:bg-[#1a202c] text-gray-900 dark:text-white font-medium focus:outline-none focus:ring-2 focus:ring-purple-500"
+                autoFocus
+              />
+            </div>
+
+            {serverConfigError && (
+              <p className="text-[10px] font-bold text-rose-500">{serverConfigError}</p>
+            )}
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const cleanUrl = serverUrlInput.trim();
+                  if (cleanUrl && !/^https?:\/\//i.test(cleanUrl)) {
+                    setServerConfigError('Ссылка должна начинаться с https://');
+                    return;
+                  }
+                  setAppsScriptUrl(cleanUrl);
+                  setShowServerConfig(false);
+                  setServerConfigError(null);
+                  setSuccessToast('✅ Настройки сервера сохранены');
+                  setTimeout(() => setSuccessToast(null), 3000);
+                }}
+                className="flex-1 py-2.5 bg-purple-700 hover:bg-purple-800 text-white rounded-xl text-xs font-bold shadow-md transition-all flex items-center justify-center gap-1.5 active:scale-95"
+              >
+                <Check size={14} />
+                <span>Сохранить</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowServerConfig(false)}
+                className="px-4 py-2.5 rounded-xl border border-gray-200 dark:border-gray-700 text-xs font-semibold text-gray-500 hover:text-gray-900 dark:hover:text-white"
+              >
+                Отмена
+              </button>
+            </div>
+
+            {!isBackendConfigured && (
+              <p className="text-[10px] text-amber-600 dark:text-amber-400 text-center">
+                Сейчас сервер не подключён — доступен локальный режим.
+              </p>
+            )}
           </div>
         </div>
       )}
