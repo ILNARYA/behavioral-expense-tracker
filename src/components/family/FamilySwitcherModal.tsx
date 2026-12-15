@@ -1,18 +1,23 @@
 import React, { useState } from 'react';
 import {
   Users, UserPlus, Baby, ShieldCheck, X, Check, Wallet,
-  Activity, Copy, ChevronDown, Sparkles
+  Copy, ChevronDown, Sparkles, Target
 } from 'lucide-react';
 import { useFamily } from '../../context/FamilyContext';
+import { useFinance } from '../../context/FinanceContext';
 import type { FamilyMember } from '../../types';
 import { InviteMemberModal } from './InviteMemberModal';
 import { AddChildModal } from './AddChildModal';
-import { formatYears } from '../../utils/formatters';
+import { formatCurrency, formatYears } from '../../utils/formatters';
 
 interface Props {
   isOpen: boolean;
   onClose: () => void;
 }
+
+/** Отображаемый ID семейного профиля: MED-1001 → FAM-1001. */
+const familyIdLabel = (personalId?: string) =>
+  personalId ? personalId.replace(/^MED-/, 'FAM-') : '—';
 
 export const FamilySwitcherModal: React.FC<Props> = ({ isOpen, onClose }) => {
   const {
@@ -25,7 +30,9 @@ export const FamilySwitcherModal: React.FC<Props> = ({ isOpen, onClose }) => {
     acceptFamilyInvite,
     declineFamilyInvite,
     updateMemberRole,
+    privacyMode,
   } = useFamily();
+  const { expenses, currentMonthKey, getBudget } = useFinance();
 
   const [showInviteModal, setShowInviteModal] = useState(false);
   const [showChildModal, setShowChildModal] = useState(false);
@@ -34,13 +41,23 @@ export const FamilySwitcherModal: React.FC<Props> = ({ isOpen, onClose }) => {
 
   if (!isOpen) return null;
 
-  const totalFamilyExpenses = members.reduce((sum, m) => sum + m.expensesTotal, 0);
-  const totalFamilyAnalyses = members.reduce((sum, m) => sum + m.analysesCount, 0);
+  const monthExpenses = expenses.filter((expense) => expense.date?.startsWith(currentMonthKey));
+  const monthSpent = monthExpenses.reduce((sum, expense) => sum + expense.total, 0);
+  const monthLimit = getBudget(currentMonthKey).totalLimit;
+  const spentForMember = (memberId: string, memberName: string) =>
+    monthExpenses
+      .filter(
+        (expense) =>
+          expense.memberId === memberId ||
+          (!expense.memberId && expense.memberName?.toLowerCase() === memberName.toLowerCase()),
+      )
+      .reduce((sum, expense) => sum + expense.total, 0);
+  const money = (amount: number) => (privacyMode ? '•••• ₽' : formatCurrency(amount));
   const pendingInvites = invites.filter((inv) => inv.status === 'pending');
 
   const handleCopyId = (e: React.MouseEvent) => {
     e.stopPropagation();
-    navigator.clipboard?.writeText(userProfile.personalId);
+    navigator.clipboard?.writeText(familyIdLabel(userProfile.personalId));
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
@@ -86,7 +103,7 @@ export const FamilySwitcherModal: React.FC<Props> = ({ isOpen, onClose }) => {
                 Ваш ID для приглашений
               </span>
               <span className="font-mono font-black text-purple-700 dark:text-purple-300 text-sm tracking-wide">
-                {userProfile.personalId}
+                {familyIdLabel(userProfile.personalId)}
               </span>
             </div>
             <button
@@ -142,19 +159,19 @@ export const FamilySwitcherModal: React.FC<Props> = ({ isOpen, onClose }) => {
             <div className="bg-purple-50/70 dark:bg-purple-950/40 p-2.5 rounded-2xl border border-purple-100 dark:border-purple-900/40">
               <div className="flex items-center gap-1.5 text-purple-700 dark:text-purple-300 mb-0.5">
                 <Wallet size={12} />
-                <span className="text-[10px] font-bold uppercase tracking-wider">Семейный бюджет</span>
+                <span className="text-[10px] font-bold uppercase tracking-wider">Расходы за месяц</span>
               </div>
               <p className="text-sm font-black text-gray-900 dark:text-white">
-                {totalFamilyExpenses.toLocaleString('ru-RU')} ₽
+                {money(monthSpent)}
               </p>
             </div>
             <div className="bg-emerald-50/70 dark:bg-emerald-950/40 p-2.5 rounded-2xl border border-emerald-100 dark:border-emerald-900/40">
               <div className="flex items-center gap-1.5 text-emerald-700 dark:text-emerald-300 mb-0.5">
-                <Activity size={12} />
-                <span className="text-[10px] font-bold uppercase tracking-wider">Анализы семьи</span>
+                <Target size={12} />
+                <span className="text-[10px] font-bold uppercase tracking-wider">Планка месяца</span>
               </div>
               <p className="text-sm font-black text-gray-900 dark:text-white">
-                {totalFamilyAnalyses} бланков
+                {money(monthLimit)}
               </p>
             </div>
           </div>
@@ -173,6 +190,8 @@ export const FamilySwitcherModal: React.FC<Props> = ({ isOpen, onClose }) => {
             {members.map((member) => {
               const isCurrent = member.id === activeMemberId;
               const isEditing = editingRoleId === member.id;
+              const memberSpent = spentForMember(member.id, member.name);
+              const memberShare = monthSpent > 0 ? Math.round((memberSpent / monthSpent) * 100) : 0;
 
               return (
                 <div
@@ -209,7 +228,7 @@ export const FamilySwitcherModal: React.FC<Props> = ({ isOpen, onClose }) => {
                         <p className="text-[10px] text-gray-400 dark:text-gray-400 mt-0.5 truncate flex items-center gap-1">
                           <span>{formatYears(2026 - member.birthYear)}</span>
                           <span>·</span>
-                          <span>{member.bloodType}</span>
+                          <span>{familyIdLabel(member.personalId)}</span>
                           {member.isVerifiedChild && (
                             <span className="text-emerald-600 dark:text-emerald-400 font-bold ml-1">
                               ✓ Ребёнок
@@ -219,17 +238,30 @@ export const FamilySwitcherModal: React.FC<Props> = ({ isOpen, onClose }) => {
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2 flex-shrink-0 ml-2">
+                    <div className="flex items-center gap-1.5 flex-shrink-0 ml-2">
                       <div className="text-right">
-                        <span className="text-xs font-black text-gray-900 dark:text-white block">
-                          {member.healthScore}
+                        <span className="text-xs font-black text-gray-900 dark:text-white block whitespace-nowrap">
+                          {money(memberSpent)}
                         </span>
-                        <span className="text-[9px] font-medium text-gray-400">индекс</span>
+                        <span className="text-[9px] font-medium text-gray-400">за месяц</span>
                       </div>
-                      {isCurrent && (
+                      {isCurrent ? (
                         <div className="w-5 h-5 rounded-full bg-purple-600 text-white flex items-center justify-center">
                           <Check size={12} strokeWidth={3} />
                         </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setActiveMemberId(member.id);
+                            onClose();
+                          }}
+                          className="px-2 py-1 rounded-lg bg-purple-600 hover:bg-purple-700 text-white text-[9px] font-bold shadow-xs transition-colors"
+                          title="Переключить активный профиль"
+                        >
+                          Переключить
+                        </button>
                       )}
                     </div>
                   </div>
@@ -237,7 +269,7 @@ export const FamilySwitcherModal: React.FC<Props> = ({ isOpen, onClose }) => {
                   {/* Role Configurer Toggle */}
                   <div className="mt-2 pt-2 border-t border-gray-100 dark:border-gray-800/80 flex items-center justify-between text-[10px]">
                     <span className="text-gray-400">
-                      Полис ОМС: {member.policyOMS ? member.policyOMS.slice(-4) : '—'}
+                      Доля в бюджете: {monthSpent > 0 ? `${memberShare}%` : '—'}
                     </span>
                     <button
                       type="button"
@@ -298,7 +330,7 @@ export const FamilySwitcherModal: React.FC<Props> = ({ isOpen, onClose }) => {
           <div className="mt-3.5 pt-2.5 border-t border-gray-100 dark:border-gray-800 flex items-center justify-between text-[11px] text-gray-400">
             <div className="flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 font-semibold">
               <ShieldCheck size={14} />
-              <span>Медицинская тайна разделена</span>
+              <span>Приватность расходов защищена</span>
             </div>
             <span className="text-[10px] font-mono">AES-256</span>
           </div>

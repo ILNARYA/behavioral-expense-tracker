@@ -153,7 +153,10 @@ const SHEET_NAMES = {
   BIOMARKERS: 'Анализы_и_Биомаркеры',
   EXPENSES: 'Медицинские_Расходы',
   SCORES: 'Индекс_Здоровья_Сводка',
-  INVITES: 'Семейные_Инвайты'
+  INVITES: 'Семейные_Инвайты',
+  RECEIPTS: 'Расходы_Чеки',
+  RECEIPT_ITEMS: 'Позиции_Чека',
+  BUDGETS: 'Месячные_Бюджеты'
 };
 
 function resolveSheet(ss, key) {
@@ -163,7 +166,10 @@ function resolveSheet(ss, key) {
     'biomarkers': ['Анализы_и_Биомаркеры', 'biomarkers', 'Biomarkers'],
     'scores': ['Индекс_Здоровья_Сводка', 'scores', 'Scores'],
     'invites': ['Семейные_Инвайты', 'invites', 'Invites'],
-    'codes': ['Коды_Верификации', 'codes', 'Codes']
+    'codes': ['Коды_Верификации', 'codes', 'Codes'],
+    'receipts': ['Расходы_Чеки', 'receipts', 'Receipts'],
+    'receipt_items': ['Позиции_Чека', 'receipt_items', 'ReceiptItems'],
+    'budgets': ['Месячные_Бюджеты', 'budgets', 'Budgets']
   };
   var candidates = nameMap[key] || [key];
   for (var i = 0; i < candidates.length; i++) {
@@ -210,6 +216,15 @@ function initializeAllSheets(ss) {
   getOrCreateSheet(ss, SHEET_NAMES.INVITES, [
     'ID', 'Кому_ID', 'От_Кого_ID', 'Роль', 'Статус', 'Дата'
   ]);
+  getOrCreateSheet(ss, SHEET_NAMES.RECEIPTS, [
+    'ID_Чека', 'Дата', 'Месяц', 'Магазин', 'Сумма_итого', 'Источник', 'Номер_чека_OCR', 'Фото_ref', 'Персональный_ID', 'Член_семьи'
+  ]);
+  getOrCreateSheet(ss, SHEET_NAMES.RECEIPT_ITEMS, [
+    'ID_Позиции', 'ID_Чека', 'Название_товара', 'Цена', 'Количество', 'Категория_ID'
+  ]);
+  getOrCreateSheet(ss, SHEET_NAMES.BUDGETS, [
+    'Месяц', 'Общий_лимит', 'Лимиты_по_категориям', 'Калибровано_из', 'Заметка', 'Обновлено'
+  ]);
   getOrCreateSheet(ss, 'ИИ_Врач_Чат', [
     'Email', 'Timestamp', 'Role', 'Message', 'Model', 'PatientContext'
   ]);
@@ -238,6 +253,11 @@ function appendRecordToSheet(sheet, record) {
     return '';
   });
   sheet.appendRow(row);
+}
+
+/** Простой генератор идентификаторов (Apps Script не имеет crypto.randomUUID). */
+function makeId(prefix) {
+  return (prefix || 'id') + '_' + Date.now().toString(36) + '_' + Math.floor(Math.random() * 1e6).toString(36);
 }
 
 function doGet(e) {
@@ -599,6 +619,102 @@ function handleDeleteUser(ss, targetEmail) {
   });
 }
 
+/**
+ * Сохраняет позиционный чек в две вкладки: «Расходы_Чеки» и «Позиции_Чека».
+ * Повторная синхронизация того же ID_Чека пропускается (дедупликация).
+ */
+function handleSyncReceipt(ss, payload) {
+  var receipt = payload.receipt || {};
+  var items = Array.isArray(payload.items)
+    ? payload.items
+    : (Array.isArray(receipt.items) ? receipt.items : []);
+  var receiptId = receipt.id || makeId('rec');
+  var month = receipt.month || (receipt.date ? String(receipt.date).slice(0, 7) : '');
+
+  var receiptSheet = resolveSheet(ss, 'receipts');
+  var data = receiptSheet.getDataRange().getValues();
+  if (data.length > 1) {
+    var headers = data[0].map(function (h) { return h ? h.toString().trim().replace(/^\ufeff/, '') : ''; });
+    var idCol = headers.indexOf('ID_Чека');
+    if (idCol === -1) idCol = 0;
+    for (var r = 1; r < data.length; r++) {
+      if ((data[r][idCol] || '').toString() === receiptId) {
+        return jsonResponse({ success: true, receiptId: receiptId, itemsCount: items.length, duplicate: true });
+      }
+    }
+  }
+
+  appendRecordToSheet(receiptSheet, {
+    'ID_Чека': receiptId,
+    'Дата': receipt.date || '',
+    'Месяц': month,
+    'Магазин': receipt.merchant || '',
+    'Сумма_итого': receipt.total || 0,
+    'Источник': receipt.source || 'manual',
+    'Номер_чека_OCR': receipt.fiscalNumber || '',
+    'Фото_ref': receipt.imageRef || '',
+    'Персональный_ID': receipt.memberId || receipt.personalId || '',
+    'Член_семьи': receipt.memberName || ''
+  });
+
+  var itemSheet = resolveSheet(ss, 'receipt_items');
+  for (var i = 0; i < items.length; i++) {
+    var it = items[i] || {};
+    appendRecordToSheet(itemSheet, {
+      'ID_Позиции': it.id || makeId('item'),
+      'ID_Чека': receiptId,
+      'Название_товара': it.name || '',
+      'Цена': it.price || 0,
+      'Количество': it.qty || it.quantity || 1,
+      'Категория_ID': it.categoryId || 'other'
+    });
+  }
+
+  return jsonResponse({ success: true, receiptId: receiptId, itemsCount: items.length });
+}
+
+/**
+ * Сохраняет/обновляет месячный бюджет во вкладке «Месячные_Бюджеты» (ключ — Месяц).
+ * Лимиты по категориям хранятся JSON-строкой в колонке «Лимиты_по_категориям».
+ */
+function handleSaveBudget(ss, payload) {
+  var budget = payload.budget || {};
+  var month = budget.month || '';
+  if (!month) return jsonResponse({ success: false, error: 'BUDGET_MONTH_REQUIRED' });
+
+  var sheet = resolveSheet(ss, 'budgets');
+  var data = sheet.getDataRange().getValues();
+  var headers = data.length > 0 ? data[0].map(function (h) { return h ? h.toString().trim().replace(/^\ufeff/, '') : ''; }) : [];
+  var monthIdx = headers.indexOf('Месяц');
+  if (monthIdx === -1) monthIdx = 0;
+
+  var categoryJson = typeof budget.categoryLimits === 'string'
+    ? budget.categoryLimits
+    : JSON.stringify(budget.categoryLimits || []);
+  var rowValues = [
+    month,
+    budget.totalLimit || 0,
+    categoryJson,
+    budget.calibratedFrom || '',
+    budget.calibrationNote || '',
+    budget.updatedAt || new Date().toISOString()
+  ];
+
+  var updated = false;
+  for (var r = 1; r < data.length; r++) {
+    if ((data[r][monthIdx] || '').toString() === month) {
+      for (var c = 0; c < rowValues.length; c++) {
+        sheet.getRange(r + 1, c + 1).setValue(rowValues[c]);
+      }
+      updated = true;
+      break;
+    }
+  }
+  if (!updated) sheet.appendRow(rowValues);
+
+  return jsonResponse({ success: true, month: month, updated: updated });
+}
+
 function doPost(e) {
   try {
     var ss = getSpreadsheet();
@@ -684,6 +800,22 @@ function doPost(e) {
         success: true,
         messages: chatMessages.slice(-40)
       });
+    }
+
+    // 5.6. СИНХРОНИЗАЦИЯ ПОЗИЦИОННОГО ЧЕКА (Расходы_Чеки + Позиции_Чека)
+    if (action === 'syncReceipt') {
+      return handleSyncReceipt(ss, payload);
+    }
+
+    // 5.7. СОХРАНЕНИЕ МЕСЯЧНОГО БЮДЖЕТА (Месячные_Бюджеты)
+    if (action === 'saveBudget' || action === 'saveBudgets') {
+      if (Array.isArray(payload.budgets)) {
+        for (var bi = 0; bi < payload.budgets.length; bi++) {
+          handleSaveBudget(ss, { budget: payload.budgets[bi] });
+        }
+        return jsonResponse({ success: true, count: payload.budgets.length });
+      }
+      return handleSaveBudget(ss, payload);
     }
 
     // 6. ОБЫЧНОЕ ДОБАВЛЕНИЕ ЗАПИСИ (expenses, biomarkers, users)
@@ -935,9 +1067,22 @@ function handleGeminiChat(payload) {
 }
 
 function handleGeminiVision(payload) {
-  var imageBase64 = payload.image || payload.base64 || '';
+  var imageBase64 = payload.image || payload.data || payload.base64 || '';
   var mimeType = payload.mimeType || 'image/jpeg';
-  var prompt = payload.prompt || 'Распознай фискальный чек или медицинскую квитанцию на русском языке. Извлеки дату, клинику, сумму и позиции.';
+  var prompt = payload.prompt ||
+    'Распознай кассовый чек или банковскую PDF-квитанцию на русском языке. Верни JSON с магазином/получателем, датой, суммой и списком позиций с категориями.';
+
+  // Принимаем фото (image/*) и электронные чеки (application/pdf). Прочее — явно отклоняем,
+  // чтобы не слать в Gemini неподдерживаемый inline_data.
+  var isImage = mimeType.indexOf('image/') === 0;
+  var isPdf = mimeType === 'application/pdf';
+  if (!isImage && !isPdf) {
+    return jsonResponse({
+      success: false,
+      error: 'UNSUPPORTED_MIME',
+      message: 'Поддерживаются только изображения (image/*) и PDF (application/pdf), получено: ' + mimeType
+    });
+  }
 
   var apiKey = getGeminiApiKey(payload.apiKey);
   if (!apiKey) {
@@ -954,6 +1099,17 @@ function handleGeminiVision(payload) {
   for (var m = 0; m < models.length; m++) {
     var modelName = models[m];
     var url = 'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent?key=' + apiKey;
+    var generationConfig = {
+      temperature: 0.1,
+      maxOutputTokens: 4096,
+      responseMimeType: payload.responseMimeType || 'application/json',
+      thinkingConfig: {
+        thinkingLevel: 'low'
+      }
+    };
+    if (payload.responseSchema) {
+      generationConfig.responseSchema = payload.responseSchema;
+    }
     var body = {
       contents: [
         {
@@ -963,13 +1119,7 @@ function handleGeminiVision(payload) {
           ]
         }
       ],
-      generationConfig: {
-        temperature: 0.2,
-        maxOutputTokens: 2048,
-        thinkingConfig: {
-          thinkingLevel: 'low'
-        }
-      }
+      generationConfig: generationConfig
     };
 
     var maxAttempts = 2;

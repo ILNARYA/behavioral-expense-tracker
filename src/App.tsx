@@ -2,14 +2,26 @@ import React from 'react';
 import { HashRouter, Routes, Route, Navigate } from 'react-router-dom';
 import BottomNav from './components/layout/BottomNav';
 import DashboardPage from './pages/DashboardPage';
-import AnalysesPage from './pages/AnalysesPage';
+import CalibrationPage from './pages/CalibrationPage';
 import FinancesPage from './pages/FinancesPage';
+import ChartPage from './pages/ChartPage';
 import SettingsPage from './pages/SettingsPage';
 import { ThemeProvider } from './context/ThemeContext';
 import { FamilyProvider, useFamily } from './context/FamilyContext';
+import { FinanceProvider } from './context/FinanceContext';
 import { PinLockModal } from './components/security/PinLockModal';
 import { PinSetupModal } from './components/security/PinSetupModal';
 import { AuthPage } from './pages/AuthPage';
+
+/** Пересоздаёт финансовое хранилище при смене пользователя / демо-режима. */
+const FinanceScope: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { userProfile, isDemoMode } = useFamily();
+  return (
+    <FinanceProvider key={`${userProfile?.id ?? 'guest'}-${isDemoMode ? 'demo' : 'real'}`}>
+      {children}
+    </FinanceProvider>
+  );
+};
 
 const AppContent: React.FC = () => {
   const { isAuthenticated, showPinSetupModal, closePinSetup } = useFamily();
@@ -36,9 +48,12 @@ const AppContent: React.FC = () => {
       <main className="flex-1 overflow-y-auto overflow-x-hidden pb-24 w-full">
         <Routes>
           <Route path="/" element={<DashboardPage />} />
-          <Route path="/analyses" element={<AnalysesPage />} />
           <Route path="/finances" element={<FinancesPage />} />
+          <Route path="/chart" element={<ChartPage />} />
+          <Route path="/calibration" element={<CalibrationPage />} />
           <Route path="/settings" element={<SettingsPage />} />
+          {/* Старые ссылки на медицинский раздел ведут в калибровку бюджета */}
+          <Route path="/analyses" element={<Navigate to="/calibration" replace />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </main>
@@ -59,9 +74,11 @@ const App: React.FC = () => {
   return (
     <ThemeProvider>
       <FamilyProvider>
-        <HashRouter>
-          <AppContent />
-        </HashRouter>
+        <FinanceScope>
+          <HashRouter>
+            <AppContent />
+          </HashRouter>
+        </FinanceScope>
       </FamilyProvider>
     </ThemeProvider>
   );

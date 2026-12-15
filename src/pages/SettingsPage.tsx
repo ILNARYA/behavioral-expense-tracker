@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Cloud, Table, Upload,
@@ -8,16 +8,18 @@ import {
   UserCheck, UserPlus, Baby, Sparkles, LogOut, Trash2,
   Share2, Download, User
 } from 'lucide-react';
-import { demoBiomarkers, demoExpenses, demoDoctors, demoHealthScore } from '../data/demo';
-import { exportHealthDataToExcel, parseExcelImport } from '../utils/excelService';
+import { exportFinanceDataToExcel, parseExcelImport } from '../utils/excelService';
 import { useTheme } from '../context/ThemeContext';
 import { useFamily } from '../context/FamilyContext';
+import { useFinance } from '../context/FinanceContext';
 import { FamilySwitcherModal } from '../components/family/FamilySwitcherModal';
 import { TwoFactorAuthModal } from '../components/security/TwoFactorAuthModal';
 import { RegisterModal } from '../components/auth/RegisterModal';
 import { InviteMemberModal } from '../components/family/InviteMemberModal';
 import { AddChildModal } from '../components/family/AddChildModal';
-import { formatYears } from '../utils/formatters';
+import { formatCurrency, formatYears } from '../utils/formatters';
+import { formatMonthLabel } from '../utils/months';
+import { getCategory } from '../data/categories';
 import { DEFAULT_APPS_SCRIPT_URL } from '../config/api';
 
 interface Connection {
@@ -28,6 +30,10 @@ interface Connection {
   connected: boolean;
   details: string;
 }
+
+/** Отображаемый ID семейного профиля: MED-1001 → FAM-1001. */
+const familyIdLabel = (personalId?: string) =>
+  personalId ? personalId.replace(/^MED-/, 'FAM-') : 'FAM-0000';
 
 const SettingsPage: React.FC = () => {
   const navigate = useNavigate();
@@ -61,6 +67,7 @@ const SettingsPage: React.FC = () => {
     viewScope,
     setViewScope,
   } = useFamily();
+  const { loadDemo, expenses, budgets, currentMonthKey, exportBackup, importBackup } = useFinance();
 
   const [scriptUrlInput, setScriptUrlInput] = useState(appsScriptUrl);
   const [sheetUrlInput, setSheetUrlInput] = useState(googleSheetUrl);
@@ -147,15 +154,15 @@ const SettingsPage: React.FC = () => {
             ? `https://docs.google.com/spreadsheets/d/${googleAccount.sheetId}/edit`
             : ''));
 
+  const restoreInputRef = useRef<HTMLInputElement>(null);
+
   const handleDownloadJsonBackup = () => {
+    const finance = exportBackup();
     const backupData = {
-      exportedAt: new Date().toISOString(),
+      ...finance,
       userProfile,
       familyName,
       members,
-      expenses: localStorage.getItem('app-expenses-list')
-        ? JSON.parse(localStorage.getItem('app-expenses-list') || '[]')
-        : [],
     };
     const blob = new Blob([JSON.stringify(backupData, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -164,8 +171,60 @@ const SettingsPage: React.FC = () => {
     a.download = `HealthFinance_Backup_${new Date().toISOString().split('T')[0]}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    setMessage('Резервная копия базы (JSON) успешно сохранена!');
+    setMessage('Резервная копия (JSON) успешно сохранена!');
     setTimeout(() => setMessage(null), 3000);
+  };
+
+  const handleExportCsv = () => {
+    const header = ['Дата', 'Магазин', 'Товар', 'Категория', 'Цена,₽', 'Кол-во', 'Сумма,₽', 'Участник'];
+    const rows: string[][] = [header];
+    for (const e of expenses) {
+      for (const it of e.items ?? []) {
+        rows.push([
+          e.date,
+          e.merchant,
+          it.name,
+          getCategory(it.categoryId).label,
+          String(it.price ?? 0),
+          String(it.qty ?? 1),
+          String((it.price ?? 0) * (it.qty ?? 1)),
+          e.memberName ?? '',
+        ]);
+      }
+    }
+    const csv = '\uFEFF' + rows
+      .map((row) => row.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(';'))
+      .join('\r\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `HealthFinance_Purchases_${new Date().toISOString().split('T')[0]}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setMessage('Список покупок выгружен в CSV (UTF-8 с BOM).');
+    setTimeout(() => setMessage(null), 3000);
+  };
+
+  const handleRestoreJson = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const data = JSON.parse(String(reader.result));
+        if (!window.confirm('Восстановить данные из файла? Текущие чеки, бюджеты, корректировки и лист ожидания будут перезаписаны.')) {
+          return;
+        }
+        const result = importBackup(data);
+        setMessage(result.success ? result.message : result.message);
+      } catch {
+        setMessage('Не удалось прочитать JSON-файл: неверный формат.');
+      }
+      setTimeout(() => setMessage(null), 4500);
+    };
+    reader.readAsText(file);
+    e.target.value = '';
   };
 
   const handleCopyFamilyLink = () => {
@@ -191,7 +250,7 @@ const SettingsPage: React.FC = () => {
     {
       id: 'sheets',
       name: 'Google Таблицы (Облачная база)',
-      description: 'Сквозная синхронизация чеков, трат и биомаркеров через Apps Script',
+      description: 'Сквозная синхронизация чеков, трат и бюджетов через Apps Script',
       icon: Table,
       connected: Boolean(appsScriptUrl),
       details: googleSheetUrl ? 'Личная таблица подключена' : 'Таблица семейного хаба активна',
@@ -201,6 +260,25 @@ const SettingsPage: React.FC = () => {
   const [syncing, setSyncing] = useState(false);
   const [syncSuccess, setSyncSuccess] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+
+  const monthExpenses = expenses.filter((expense) => expense.date?.startsWith(currentMonthKey));
+  const monthSpent = monthExpenses.reduce((sum, expense) => sum + expense.total, 0);
+  const spentForMember = (memberId: string, memberName: string) =>
+    monthExpenses
+      .filter(
+        (expense) =>
+          expense.memberId === memberId ||
+          (!expense.memberId && expense.memberName?.toLowerCase() === memberName.toLowerCase()),
+      )
+      .reduce((sum, expense) => sum + expense.total, 0);
+  const ownerMember = members.find(
+    (member) =>
+      member.personalId === userProfile.personalId ||
+      member.id === userProfile.id ||
+      member.name === userProfile.firstName,
+  ) || activeMember;
+  const ownerMonthSpent = spentForMember(ownerMember.id, ownerMember.name);
+  const ownerShare = monthSpent > 0 ? Math.round((ownerMonthSpent / monthSpent) * 100) : 0;
 
   const toggleConnection = (id: string) => {
     setConnections((prev) =>
@@ -222,13 +300,7 @@ const SettingsPage: React.FC = () => {
   };
 
   const handleExcelExport = () => {
-    const fileName = exportHealthDataToExcel({
-      expenses: demoExpenses,
-      biomarkers: demoBiomarkers,
-      doctors: demoDoctors,
-      score: demoHealthScore,
-      monthName: 'Ноябрь 2026',
-    });
+    const fileName = exportFinanceDataToExcel(expenses, budgets, formatMonthLabel(currentMonthKey));
     setMessage(`Книга Excel «${fileName}» сохранена! Откройте её в Microsoft Office.`);
     setTimeout(() => setMessage(null), 4000);
   };
@@ -257,7 +329,7 @@ const SettingsPage: React.FC = () => {
             Настройки и профили
           </h1>
           <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-            Семейный кабинет, безопасность, Google и Excel
+            Семейный бюджет, безопасность и облачная синхронизация
           </p>
         </div>
         <div className="flex items-center gap-1.5 flex-shrink-0">
@@ -305,7 +377,7 @@ const SettingsPage: React.FC = () => {
             className="text-[11px] font-bold text-purple-700 dark:text-purple-300 bg-purple-50 dark:bg-purple-950/60 px-2.5 py-1 rounded-xl hover:bg-purple-100 transition-colors flex items-center gap-1"
           >
             <Sparkles size={11} />
-            <span>Анкета</span>
+            <span>Профиль</span>
           </button>
         </div>
 
@@ -325,17 +397,18 @@ const SettingsPage: React.FC = () => {
                 </span>
               </div>
               <p className="text-[10px] text-gray-500 dark:text-gray-400 mt-0.5 truncate">
-                {userProfile.height} см · {userProfile.weight} кг · ИМТ: <strong>{userProfile.bmi}</strong> · {userProfile.bloodType}
+                Расходы за {formatMonthLabel(currentMonthKey).toLowerCase()}:{' '}
+                <strong>{privacyMode ? '•••• ₽' : formatCurrency(ownerMonthSpent)}</strong> · доля {ownerShare}%
               </p>
               <p className="text-[9px] text-purple-700 dark:text-purple-300 font-mono mt-0.5 truncate">
-                ID: {userProfile.personalId} · {userProfile.email}
+                ID: {familyIdLabel(userProfile.personalId)} · {userProfile.email}
               </p>
             </div>
           </div>
           <button
             onClick={() => setShowRegisterModal(true)}
             className="w-8 h-8 rounded-xl bg-white dark:bg-[#161b26] border border-purple-200 dark:border-purple-800 flex items-center justify-center text-purple-700 dark:text-purple-300 shadow-xs flex-shrink-0 ml-2 hover:bg-purple-50"
-            title="Редактировать анкету здоровья"
+            title="Редактировать профиль"
           >
             <UserCheck size={14} />
           </button>
@@ -438,19 +511,33 @@ const SettingsPage: React.FC = () => {
                       </span>
                     </div>
                     <p className="text-[10px] text-gray-400 dark:text-gray-400 truncate mt-0.5">
-                      {formatYears(2026 - m.birthYear)} · ОМС: {m.policyOMS.slice(-4)} · {m.bloodType}
+                      {formatYears(2026 - m.birthYear)} · {familyIdLabel(m.personalId)}
                     </p>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 flex-shrink-0 ml-2">
-                  <span className="text-xs font-black text-gray-900 dark:text-white">
-                    {m.healthScore}
-                  </span>
-                  {isCurrent && (
+                <div className="flex items-center gap-1.5 flex-shrink-0 ml-2">
+                  <div className="text-right">
+                    <span className="text-xs font-black text-gray-900 dark:text-white block whitespace-nowrap">
+                      {privacyMode ? '•••• ₽' : formatCurrency(spentForMember(m.id, m.name))}
+                    </span>
+                    <span className="text-[9px] font-medium text-gray-400">за месяц</span>
+                  </div>
+                  {isCurrent ? (
                     <div className="w-4 h-4 rounded-full bg-purple-600 text-white flex items-center justify-center">
                       <Check size={10} strokeWidth={3} />
                     </div>
+                  ) : (
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setActiveMemberId(m.id);
+                      }}
+                      className="px-2 py-1 rounded-lg bg-purple-50 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 text-[9px] font-bold border border-purple-200 dark:border-purple-800 hover:bg-purple-100 transition-colors"
+                      title="Переключить активный профиль"
+                    >
+                      Выбрать
+                    </button>
                   )}
                 </div>
               </div>
@@ -459,7 +546,7 @@ const SettingsPage: React.FC = () => {
         </div>
       </div>
 
-      {/* 2. Безопасность и медицинская тайна (Security Vault) */}
+      {/* 2. Безопасность и приватность (Security Vault) */}
       <div className="bg-white dark:bg-[#161b26] rounded-3xl p-4.5 shadow-sm border border-purple-100/60 dark:border-purple-500/20 card-animate transition-colors w-full">
         <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-2">
@@ -470,7 +557,7 @@ const SettingsPage: React.FC = () => {
               <h3 className="text-xs font-bold uppercase tracking-wider text-gray-900 dark:text-white">
                 Безопасность и приватность
               </h3>
-              <p className="text-[10px] text-gray-400">Шифрование данных и медицинская тайна</p>
+              <p className="text-[10px] text-gray-400">Шифрование данных и приватность расходов</p>
             </div>
           </div>
           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold border border-emerald-200 dark:border-emerald-800 flex-shrink-0">
@@ -568,7 +655,7 @@ const SettingsPage: React.FC = () => {
                     •••••• ₽
                   </span>
                 </div>
-                <p className="text-[10px] text-gray-400">Скрывать суммы трат и личные диагнозы при показе экрана</p>
+                <p className="text-[10px] text-gray-400">Скрывать суммы трат и личные категории при показе экрана</p>
               </div>
             </div>
             <button
@@ -692,6 +779,52 @@ const SettingsPage: React.FC = () => {
         </div>
       </div>
 
+      {/* 4.1 Резервная копия данных (JSON / CSV) */}
+      <div>
+        <div className="flex items-center justify-between mb-2 px-1">
+          <h3 className="text-xs font-bold uppercase tracking-wider text-gray-400 dark:text-gray-400">
+            Резервная копия данных
+          </h3>
+          <span className="text-[11px] font-bold text-purple-600 dark:text-purple-400 bg-purple-50 dark:bg-purple-950/60 px-2 py-0.5 rounded-full border border-purple-100 dark:border-purple-800 flex-shrink-0">
+            Локально
+          </span>
+        </div>
+
+        <div className="bg-white dark:bg-[#161b26] rounded-3xl p-4 shadow-sm border border-purple-100/60 dark:border-purple-500/20 space-y-2.5">
+          <button
+            onClick={handleDownloadJsonBackup}
+            className="w-full py-2.5 rounded-xl bg-purple-50 dark:bg-purple-950/60 hover:bg-purple-100 dark:hover:bg-purple-900/80 border border-purple-200 dark:border-purple-800 text-purple-700 dark:text-purple-300 font-bold text-xs flex items-center justify-center gap-1.5 transition-all active:scale-[0.99]"
+          >
+            <Download size={14} />
+            <span>Скачать бэкап (.json)</span>
+          </button>
+
+          <label className="w-full py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 dark:hover:bg-emerald-900/80 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-[0.99]">
+            <input
+              ref={restoreInputRef}
+              type="file"
+              accept=".json,application/json"
+              onChange={handleRestoreJson}
+              className="hidden"
+            />
+            <Upload size={14} />
+            <span>Восстановить из файла (.json)</span>
+          </label>
+
+          <button
+            onClick={handleExportCsv}
+            className="w-full py-2.5 rounded-xl bg-gray-50 dark:bg-[#1a202c] hover:bg-gray-100 dark:hover:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-200 font-bold text-xs flex items-center justify-center gap-1.5 transition-all active:scale-[0.99]"
+          >
+            <FileSpreadsheet size={14} />
+            <span>Экспорт в таблицу (.csv)</span>
+          </button>
+
+          <p className="text-[9px] text-gray-400 leading-tight">
+            Все чеки, позиции, бюджеты, история корректировок и лист ожидания — в одном файле.
+          </p>
+        </div>
+      </div>
+
       {/* 5. Google Services & Cloud Integration */}
       <div>
         <div className="flex items-center justify-between mb-2 px-1">
@@ -731,9 +864,9 @@ const SettingsPage: React.FC = () => {
             </div>
             <div className="flex flex-wrap gap-1 text-[9px] font-semibold text-gray-600 dark:text-gray-300">
               <span className="bg-white dark:bg-[#252d3d] px-1.5 py-0.5 rounded shadow-2xs">Пользователи</span>
-              <span className="bg-white dark:bg-[#252d3d] px-1.5 py-0.5 rounded shadow-2xs">Биомаркеры</span>
-              <span className="bg-white dark:bg-[#252d3d] px-1.5 py-0.5 rounded shadow-2xs">Расходы</span>
-              <span className="bg-white dark:bg-[#252d3d] px-1.5 py-0.5 rounded shadow-2xs">Score</span>
+              <span className="bg-white dark:bg-[#252d3d] px-1.5 py-0.5 rounded shadow-2xs">Чеки</span>
+              <span className="bg-white dark:bg-[#252d3d] px-1.5 py-0.5 rounded shadow-2xs">Позиции</span>
+              <span className="bg-white dark:bg-[#252d3d] px-1.5 py-0.5 rounded shadow-2xs">Бюджеты</span>
               <span className="bg-white dark:bg-[#252d3d] px-1.5 py-0.5 rounded shadow-2xs">Инвайты</span>
             </div>
             {currentSheetLink ? (
@@ -925,8 +1058,8 @@ const SettingsPage: React.FC = () => {
                 <Sparkles size={16} />
               </div>
               <div className="min-w-0 flex-1">
-                <p className="text-xs font-bold text-gray-900 dark:text-white truncate">ИИ-Врач и Gemini API</p>
-                <p className="text-[10px] text-gray-400 truncate">Клиническая интерпретация и бланки</p>
+                <p className="text-xs font-bold text-gray-900 dark:text-white truncate">ИИ-распознавание чеков и Gemini API</p>
+                <p className="text-[10px] text-gray-400 truncate">Разбор позиций чеков и авто-категории</p>
               </div>
             </div>
             <span className={`text-[9px] font-bold px-2 py-0.5 rounded-full flex-shrink-0 whitespace-nowrap ${
@@ -934,7 +1067,7 @@ const SettingsPage: React.FC = () => {
                 ? 'bg-emerald-100 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
                 : 'bg-purple-100 dark:bg-purple-950/80 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800'
             }`}>
-              {geminiApiKey ? 'Gemini Онлайн' : 'Встроенный ИИ'}
+              {geminiApiKey ? 'Gemini Онлайн' : 'Встроенный OCR'}
             </span>
           </div>
 
@@ -942,7 +1075,7 @@ const SettingsPage: React.FC = () => {
             <div>
               <div className="flex items-center justify-between mb-1">
                 <label className="text-[10px] font-bold text-gray-500 dark:text-gray-400">
-                  Google Gemini API Key (опционально):
+                  Google Gemini API Key (для сканера чеков):
                 </label>
                 <span className="text-[9px] text-purple-600 dark:text-purple-400 font-medium">
                   Офлайн-режим активен
@@ -966,7 +1099,7 @@ const SettingsPage: React.FC = () => {
               </div>
             </div>
             <p className="text-[10px] text-gray-400 leading-tight">
-              Встроенный клинический движок работает автономно без ключей и без ограничений по регионам.
+              Встроенный OCR-движок распознаёт чеки автономно без ключей и без ограничений по регионам.
             </p>
           </div>
         </div>
@@ -1072,9 +1205,9 @@ const SettingsPage: React.FC = () => {
             </div>
             <div>
               <h3 className="text-xs font-bold uppercase tracking-wider text-gray-900 dark:text-white">
-                Область учёта расходов и анализов
+                Область учёта расходов
               </h3>
-              <p className="text-[10px] text-gray-400">Личный профиль vs Семейный сквозной хаб</p>
+              <p className="text-[10px] text-gray-400">Личный профиль vs семейный бюджет</p>
             </div>
           </div>
           <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
@@ -1119,7 +1252,7 @@ const SettingsPage: React.FC = () => {
             </p>
           ) : (
             <p className="text-gray-600 dark:text-gray-300 text-[11px] leading-relaxed">
-              <strong>Личный режим активен:</strong> на экране отображаются только ваши персональные анализы и расходы. Траты других членов семьи скрыты для конфиденциальности.
+              <strong>Личный режим активен:</strong> на экране отображаются только ваши персональные расходы. Траты других членов семьи скрыты для конфиденциальности.
             </p>
           )}
         </div>
@@ -1134,7 +1267,7 @@ const SettingsPage: React.FC = () => {
             </div>
             <div className="min-w-0">
               <p className="text-xs font-bold text-gray-900 dark:text-white truncate">
-                Личный кабинет ({userProfile?.personalId || 'Гость'})
+                Личный кабинет ({userProfile?.personalId ? familyIdLabel(userProfile.personalId) : 'Гость'})
               </p>
               <p className="text-[11px] text-gray-400 dark:text-gray-400 mt-0.5 truncate">
                 Выход на экран авторизации и регистрации
@@ -1165,7 +1298,10 @@ const SettingsPage: React.FC = () => {
             <span>Очистить данные (Сброс для перерегистрации)</span>
           </button>
           <button
-            onClick={loadDemoData}
+            onClick={() => {
+              loadDemoData();
+              loadDemo();
+            }}
             className="py-2 px-3 rounded-xl bg-purple-50 hover:bg-purple-100 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 text-[11px] font-semibold flex items-center justify-center gap-1 transition-colors border border-purple-200 dark:border-purple-800 flex-shrink-0"
             title="Заполнить демо-данными для тестирования"
           >

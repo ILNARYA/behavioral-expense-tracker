@@ -11,6 +11,8 @@ interface Props {
   onClose: () => void;
 }
 
+const familyIdLabel = (personalId: string) => personalId.replace(/^MED-/, 'FAM-');
+
 export const InviteMemberModal: React.FC<Props> = ({ isOpen, onClose }) => {
   const { familyName, sendFamilyInvite, isDemoMode } = useFamily();
   const [targetId, setTargetId] = useState('');
@@ -89,9 +91,9 @@ export const InviteMemberModal: React.FC<Props> = ({ isOpen, onClose }) => {
                 <button
                   key={user.id}
                   type="button"
-                  onClick={() => handleSelectSample(user.personalId, user.familyRole as any)}
+                  onClick={() => handleSelectSample(familyIdLabel(user.personalId), user.familyRole as any)}
                   className={`w-full p-2 rounded-xl border text-left text-xs flex items-center justify-between transition-all ${
-                    targetId.toUpperCase() === user.personalId.toUpperCase()
+                    targetId.toUpperCase() === familyIdLabel(user.personalId).toUpperCase()
                       ? 'border-purple-600 bg-purple-50/80 dark:bg-purple-950/60 font-bold'
                       : 'border-gray-200 dark:border-gray-800 bg-gray-50/50 dark:bg-[#1a202c]/50 hover:border-purple-300'
                   }`}
@@ -104,7 +106,7 @@ export const InviteMemberModal: React.FC<Props> = ({ isOpen, onClose }) => {
                   </div>
                   <div className="flex items-center gap-1.5 flex-shrink-0">
                     <span className="text-[10px] font-mono font-bold text-purple-700 dark:text-purple-300">
-                      {user.personalId}
+                      {familyIdLabel(user.personalId)}
                     </span>
                     <ArrowRight size={12} className="text-gray-400" />
                   </div>
@@ -129,7 +131,7 @@ export const InviteMemberModal: React.FC<Props> = ({ isOpen, onClose }) => {
                   setTargetId(e.target.value);
                   setStatusMessage(null);
                 }}
-                placeholder="Например: MED-2002"
+                placeholder="Например: FAM-2002"
                 className="w-full px-3 py-2 text-xs rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-[#161b26] text-gray-900 dark:text-white font-mono uppercase font-bold focus:outline-none focus:ring-2 focus:ring-purple-500"
                 required
               />

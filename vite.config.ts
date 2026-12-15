@@ -4,7 +4,7 @@ import tailwindcss from '@tailwindcss/vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig({
-  base: '/HealthFinancePWA/',
+  base: '/behavioral-expense-tracker/',
   plugins: [
     react(),
     tailwindcss(),
@@ -12,15 +12,15 @@ export default defineConfig({
       registerType: 'autoUpdate',
       includeAssets: ['favicon.svg', 'apple-touch-icon.png'],
       manifest: {
-        name: 'Здоровье и Медицинские Финансы',
-        short_name: 'ЗдоровьеФин',
-        description: 'PWA для трекинга здоровья и медицинских расходов',
+        name: 'Контроль Расходов и Бюджета',
+        short_name: 'ТрекерТрат',
+        description: 'Поведенческий PWA-трекер расходов с лимитами и сканером чеков',
         theme_color: '#7c3aed',
         background_color: '#ffffff',
         display: 'standalone',
         orientation: 'portrait',
-        start_url: '/HealthFinancePWA/',
-        scope: '/HealthFinancePWA/',
+        start_url: '/behavioral-expense-tracker/',
+        scope: '/behavioral-expense-tracker/',
         icons: [
           {
             src: 'pwa-192x192.png',

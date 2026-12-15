@@ -1,6 +1,5 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import type { FamilyMember, UserProfile, FamilyInvite } from '../types';
-import { allDemoExpenses } from '../data/demo';
 import { DEFAULT_APPS_SCRIPT_URL, getAppsScriptUrl, saveAppsScriptUrl } from '../config/api';
 
 export interface GoogleAccountInfo {
@@ -265,7 +264,34 @@ const defaultInvites: FamilyInvite[] = [
   },
 ];
 
+const normalizePersonalId = (value: string) =>
+  value.trim().toUpperCase().replace(/^FAM-/, 'MED-');
+
 const FamilyContext = createContext<FamilyContextType | undefined>(undefined);
+
+/** Новый аккаунт не должен видеть чеки и бюджеты предыдущего пользователя. */
+const clearFinanceStorage = () => {
+  localStorage.removeItem('app-expenses-v2');
+  localStorage.removeItem('app-monthly-budgets');
+  localStorage.removeItem('app-budget-adjustments');
+  localStorage.removeItem('app-wishlist-v1');
+};
+
+/** Повторный вход того же пользователя сохраняет его чеки и бюджеты. */
+const clearFinanceForAnotherAccount = (profile: { id?: string; email?: string }) => {
+  let stored: { id?: string; email?: string } = {};
+  try {
+    stored = JSON.parse(localStorage.getItem('app-user-profile') || '{}');
+  } catch {
+    stored = {};
+  }
+  const sameId = Boolean(stored.id && profile.id && stored.id === profile.id);
+  const sameEmail = Boolean(
+    stored.email && profile.email &&
+    String(stored.email).toLowerCase() === String(profile.email).toLowerCase(),
+  );
+  if (!sameId && !sameEmail) clearFinanceStorage();
+};
 
 export const FamilyProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   // Demo Mode tracker: MUST NEVER be true if the user is registered with a real email
@@ -537,7 +563,7 @@ export const FamilyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   };
 
   const sendFamilyInvite = (targetPersonalId: string, role: FamilyInvite['role']) => {
-    const cleanId = targetPersonalId.trim().toUpperCase();
+    const cleanId = normalizePersonalId(targetPersonalId);
     if (!cleanId) {
       return { success: false, message: 'Введите персональный ID личного кабинета.' };
     }
@@ -904,6 +930,7 @@ export const FamilyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         inviteStatus: 'active',
       };
 
+      clearFinanceForAnotherAccount(profile);
       setUserProfile(profile);
       setMembers([member]);
       setActiveMemberId(member.id);
@@ -929,7 +956,9 @@ export const FamilyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       return false;
     }
 
-    const clean = (credentials.personalId || credentials.email || '').trim().toLowerCase();
+    const clean = credentials.personalId
+      ? normalizePersonalId(credentials.personalId).toLowerCase()
+      : (credentials.email || '').trim().toLowerCase();
 
     // 2. Check knownAdultRegistry (Aleksey Ivanov, Alina, etc.)
     const foundAdult = knownAdultRegistry.find(
@@ -966,11 +995,12 @@ export const FamilyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   };
 
   const loginAsMember = (personalIdOrId: string) => {
-    const clean = personalIdOrId.trim().toUpperCase();
+    const clean = normalizePersonalId(personalIdOrId);
     const foundRegistry = knownAdultRegistry.find(
       (u) => u.personalId.toUpperCase() === clean || u.id.toLowerCase() === personalIdOrId.toLowerCase()
     );
     if (foundRegistry) {
+      clearFinanceForAnotherAccount(foundRegistry);
       setUserProfile(foundRegistry);
       const correspondingMember = members.find(
         (m) => m.personalId?.toUpperCase() === clean || m.name.toLowerCase() === foundRegistry.firstName.toLowerCase()
@@ -1048,6 +1078,7 @@ export const FamilyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     localStorage.setItem('app-family-invites', JSON.stringify([]));
     localStorage.setItem('app-family-name', newProfile.familyName);
     localStorage.setItem('app-active-member-id', newMember.id);
+    clearFinanceStorage();
     localStorage.setItem('app-expenses-list', JSON.stringify([]));
     localStorage.removeItem('app-last-analysis');
   };
@@ -1117,6 +1148,7 @@ export const FamilyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     localStorage.setItem('app-family-invites', JSON.stringify([]));
     localStorage.setItem('app-family-name', googleProfile.familyName);
     localStorage.setItem('app-active-member-id', googleMember.id);
+    clearFinanceStorage();
     localStorage.setItem('app-expenses-list', JSON.stringify([]));
     localStorage.removeItem('app-last-analysis');
   };
@@ -1124,6 +1156,7 @@ export const FamilyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const resetToNewUser = () => {
     localStorage.setItem('app-is-demo', 'false');
     setIsDemoModeState(false);
+    clearFinanceStorage();
     localStorage.removeItem('app-user-profile');
     localStorage.removeItem('app-family-members');
     localStorage.removeItem('app-family-invites');
@@ -1143,19 +1176,20 @@ export const FamilyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const purgeAllDataAndReset = () => {
     localStorage.removeItem('app-users-registry-db');
+    clearFinanceStorage();
     resetToNewUser();
   };
 
   const loadDemoData = () => {
     localStorage.setItem('app-is-demo', 'true');
     setIsDemoModeState(true);
+    clearFinanceStorage();
     localStorage.setItem('app-is-authenticated', 'true');
     localStorage.setItem('app-user-profile', JSON.stringify(defaultUserProfile));
     localStorage.setItem('app-family-members', JSON.stringify(defaultMembers));
     localStorage.setItem('app-family-invites', JSON.stringify(defaultInvites));
     localStorage.setItem('app-family-name', 'Семья Ивановых');
     localStorage.setItem('app-active-member-id', 'member_head');
-    localStorage.setItem('app-expenses-list', JSON.stringify(allDemoExpenses));
 
     setIsAuthenticatedState(true);
     setUserProfile(defaultUserProfile);

@@ -1,5 +1,22 @@
 // === TYPES ===
 
+// Поведенческий трекер расходов: финансовый домен.
+// Канонические типы лежат в ./finance. Новый позиционный `Expense` (чек с позициями)
+// импортируется напрямую из './finance'. Ниже временно оставлен старый медицинский
+// `Expense` для ещё не мигрированных страниц — он будет удалён после переноса UI.
+export type {
+  ExpenseCategory,
+  ExpenseCategoryType,
+  ReceiptItem,
+  ExpenseSource,
+  CategoryBudget,
+  MonthlyBudget,
+  BudgetStatus,
+  CategorySpend,
+  MonthStats,
+  CalibrationPlan,
+} from './finance';
+
 export type BiomarkerCategory =
   | 'metabolism'    // Диета и метаболизм
   | 'sleepRecovery' // Сон и клеточное восстановление (Вит D, ферритин)

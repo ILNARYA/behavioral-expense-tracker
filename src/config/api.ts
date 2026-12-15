@@ -2,8 +2,7 @@
  * Centralized API configuration & Google Apps Script backend integration
  */
 
-export const DEFAULT_APPS_SCRIPT_URL =
-  'https://script.google.com/macros/s/AKfycbzbT_ignkyLdWZZsCO2SLfB22GNJ4h0wl1YDgXB54yyUSOU3PIdHZPRiDMPD4p3vfxI/exec';
+export const DEFAULT_APPS_SCRIPT_URL = import.meta.env.VITE_APPS_SCRIPT_URL || '';
 
 export const getAppsScriptUrl = (): string => {
   try {

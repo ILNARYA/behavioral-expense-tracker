@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  HeartPulse, ShieldCheck, Lock, Mail, Eye, EyeOff,
+  Wallet, ShieldCheck, Lock, Mail, Eye, EyeOff,
   Sparkles, Scale, ArrowRight, Sun, Moon,
   CheckCircle2, X, UserPlus, Check, Loader2, KeyRound
 } from 'lucide-react';
@@ -633,7 +633,7 @@ export const AuthPage: React.FC = () => {
         <div className="flex items-center gap-1.5">
           <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
           <span className="text-[11px] font-bold text-gray-500 dark:text-gray-400">
-            Защищённый сервер медицины
+            Защищённый финансовый кабинет
           </span>
         </div>
         <button
@@ -651,14 +651,14 @@ export const AuthPage: React.FC = () => {
         <div className="text-center mb-5">
           <div className="w-16 h-16 mx-auto rounded-3xl bg-gradient-to-tr from-purple-700 via-purple-600 to-indigo-600 p-0.5 shadow-xl shadow-purple-500/25 flex items-center justify-center mb-3">
             <div className="w-full h-full rounded-[22px] bg-purple-700 flex items-center justify-center text-white">
-              <HeartPulse size={34} strokeWidth={2.3} />
+              <Wallet size={30} strokeWidth={2.2} />
             </div>
           </div>
           <h1 className="text-2xl font-black tracking-tight text-gray-900 dark:text-white">
-            Здоровье & Финансы
+            Семейный трекер расходов
           </h1>
           <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 max-w-[280px] mx-auto">
-            Единый семейный хаб медицинских чеков, анализов и биомаркеров
+            Чеки, лимиты и контроль импульсивных покупок — вся семья в одной базе
           </p>
         </div>
 
@@ -738,12 +738,12 @@ export const AuthPage: React.FC = () => {
             <div className="grid grid-cols-2 gap-2.5">
               <div className="p-3.5 rounded-3xl bg-white dark:bg-[#161b26] border border-purple-100/60 dark:border-purple-500/20 shadow-xs flex flex-col justify-between">
                 <div className="w-8 h-8 rounded-2xl bg-purple-50 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 flex items-center justify-center text-sm mb-2 font-bold shadow-2xs">
-                  🧬
+                  🧾
                 </div>
                 <div>
-                  <h4 className="text-xs font-black text-gray-900 dark:text-white">Анализы & Бланки</h4>
+                  <h4 className="text-xs font-black text-gray-900 dark:text-white">Скан чеков</h4>
                   <p className="text-[10px] text-gray-500 dark:text-gray-400 mt-0.5 leading-snug">
-                    Инвитро, Гемотест, Медси. Авторасчёт биомаркеров и норм.
+                    Фото и PDF-квитанции из банков и ОФД с авторазбором позиций.
                   </p>
                 </div>
               </div>
@@ -753,9 +753,9 @@ export const AuthPage: React.FC = () => {
                   💳
                 </div>
                 <div>
-                  <h4 className="text-xs font-black text-gray-900 dark:text-white">Чеки & Бюджет</h4>
+                  <h4 className="text-xs font-black text-gray-900 dark:text-white">Бюджет и лимиты</h4>
                   <p className="text-[10px] text-gray-500 dark:text-gray-400 mt-0.5 leading-snug">
-                    Сквозной семейный учет трат на врачей, анализы и аптеки.
+                    Семейный учёт трат и планка на месяц с автопрогнозом.
                   </p>
                 </div>
               </div>
@@ -765,9 +765,9 @@ export const AuthPage: React.FC = () => {
                   🤖
                 </div>
                 <div>
-                  <h4 className="text-xs font-black text-gray-900 dark:text-white">Клинический ИИ</h4>
+                  <h4 className="text-xs font-black text-gray-900 dark:text-white">ИИ-разбор</h4>
                   <p className="text-[10px] text-gray-500 dark:text-gray-400 mt-0.5 leading-snug">
-                    Офлайн-интерпретация бланков и консультация врача 24/7.
+                    Авто-категории: базовые и импульсивные покупки.
                   </p>
                 </div>
               </div>
@@ -777,9 +777,9 @@ export const AuthPage: React.FC = () => {
                   ☁️
                 </div>
                 <div>
-                  <h4 className="text-xs font-black text-gray-900 dark:text-white">База в Google</h4>
+                  <h4 className="text-xs font-black text-gray-900 dark:text-white">Синхронизация</h4>
                   <p className="text-[10px] text-gray-500 dark:text-gray-400 mt-0.5 leading-snug">
-                    Синхронизация между супругами через Google Таблицы.
+                    Общая база между супругами через Google Таблицы.
                   </p>
                 </div>
               </div>
@@ -823,7 +823,7 @@ export const AuthPage: React.FC = () => {
                 <span>Запустить демо-презентацию проекта</span>
               </button>
               <span className="text-[10px] text-gray-400 block text-center mt-1">
-                Для публичной демонстрации возможностей хаба гостям
+                Для публичной демонстрации возможностей трекера гостям
               </span>
             </div>
           </div>
@@ -872,7 +872,7 @@ export const AuthPage: React.FC = () => {
             <form onSubmit={handleLoginSubmit} className="space-y-3">
               <div>
                 <label className="text-[10px] font-bold text-gray-400 block mb-1">
-                  Email или Персональный ID (MED-XXXX)
+                  Email или Персональный ID (FAM-XXXX)
                 </label>
                 <div className="relative">
                   <input
@@ -880,7 +880,7 @@ export const AuthPage: React.FC = () => {
                     value={loginId}
                     onChange={(e) => setLoginId(e.target.value)}
                     className="w-full pl-9 pr-3 py-2 text-xs rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/50 dark:bg-[#1a202c] text-gray-900 dark:text-white font-medium focus:outline-none focus:ring-2 focus:ring-purple-500"
-                    placeholder="name@example.com или MED-0000"
+                    placeholder="name@example.com или FAM-0000"
                     required
                   />
                   <Mail size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" />

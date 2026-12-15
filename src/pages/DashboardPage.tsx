@@ -1,378 +1,369 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
-import HealthIndex from '../components/dashboard/HealthIndex';
-import BiomarkerCard from '../components/dashboard/BiomarkerCard';
+import {
+  Sparkles, Moon, Sun, Lock, Users, EyeOff, Camera, Pencil,
+  ChevronRight, Receipt, SlidersHorizontal, AlertTriangle, Flame, Wallet,
+} from 'lucide-react';
 import SpendingSummary from '../components/dashboard/SpendingSummary';
-import { monthsData, demoHealthTrend } from '../data/demo';
-import { Activity, Sparkles, Moon, Sun, BarChart3, Lock, Users, EyeOff, Bot, FileUp, Receipt } from 'lucide-react';
+import AttentionZones from '../components/dashboard/AttentionZones';
+import { ReceiptScannerModal } from '../components/finances/ReceiptScannerModal';
+import { FamilySwitcherModal } from '../components/family/FamilySwitcherModal';
 import { useTheme } from '../context/ThemeContext';
 import { useFamily } from '../context/FamilyContext';
-import { FamilySwitcherModal } from '../components/family/FamilySwitcherModal';
-import { AiDoctorModal } from '../components/ai/AiDoctorModal';
-import { ReceiptScannerModal } from '../components/finances/ReceiptScannerModal';
+import { useFinance } from '../context/FinanceContext';
+import { computeMonthStats, safeToSpendPerDay, impulseAllowancePerDay, computeImpulseStreak, baseSharePercent } from '../utils/budgetEngine';
+import { formatMonthLabel, shiftMonth } from '../utils/months';
+import { formatCurrency, pluralize } from '../utils/formatters';
+import { getCategory, getCategoryIcon } from '../data/categories';
+import type { BudgetAdjustment, ReceiptItem } from '../types/finance';
+
+function topCategoryId(items: ReceiptItem[]): string {
+  const totals: Record<string, number> = {};
+  for (const item of items) {
+    totals[item.categoryId] = (totals[item.categoryId] ?? 0) + item.price * (item.qty || 1);
+  }
+  return Object.entries(totals).sort((a, b) => b[1] - a[1])[0]?.[0] ?? 'other';
+}
+
+function topAdjustmentLabel(adjustments: BudgetAdjustment[]): string {
+  const categoryRaises = adjustments.filter((item) => item.categoryId !== 'total');
+  const source = categoryRaises.length > 0 ? categoryRaises : adjustments;
+  const counts: Record<string, number> = {};
+  for (const item of source) {
+    counts[item.categoryId] = (counts[item.categoryId] ?? 0) + 1;
+  }
+  const topId = Object.entries(counts).sort((a, b) => b[1] - a[1])[0]?.[0];
+  if (!topId) return '';
+  return topId === 'total' ? 'общая планка' : getCategory(topId).label;
+}
 
 const DashboardPage: React.FC = () => {
   const navigate = useNavigate();
-  const [selectedMonthId, setSelectedMonthId] = useState<string>('nov2026');
   const [showFamilyModal, setShowFamilyModal] = useState(false);
-  const [showAiModal, setShowAiModal] = useState(false);
-  const [showReceiptScanner, setShowReceiptScanner] = useState(false);
+  const [scannerMode, setScannerMode] = useState<'scan' | 'manual' | null>(null);
   const { isDark, toggleTheme } = useTheme();
-  const { activeMember, lockApp, isDemoMode, privacyMode, setPrivacyMode, viewScope, setViewScope, userProfile } = useFamily();
+  const {
+    activeMember, lockApp, isDemoMode, privacyMode, setPrivacyMode, viewScope, setViewScope,
+  } = useFamily();
+  const { currentMonthKey, categories, getMonthExpenses, getBudget, budgetAdjustments } = useFinance();
 
-  const isRealUser = Boolean(userProfile?.email && userProfile?.email !== 'alex.ivanov@example.com');
-  const isActuallyDemo = Boolean(isDemoMode && !isRealUser);
-  const hasUploadedAnalyses = Boolean(localStorage.getItem('app-last-analysis') || (!isRealUser && activeMember.analysesCount > 0));
-  const isNewUser = isRealUser ? !hasUploadedAnalyses : (!isActuallyDemo && activeMember.analysesCount === 0);
+  const currentMonthLabel = formatMonthLabel(currentMonthKey);
+  const nextMonthLabel = formatMonthLabel(shiftMonth(currentMonthKey, 1));
 
-  const currentMonth = monthsData.find((m) => m.id === selectedMonthId) || monthsData[0];
+  const monthExpenses = getMonthExpenses(currentMonthKey);
+  const scopedExpenses = viewScope === 'personal' && activeMember
+    ? monthExpenses.filter(
+        (e) =>
+          e.memberId === activeMember.id ||
+          (!e.memberId && e.memberName?.toLowerCase() === activeMember.name.toLowerCase()),
+      )
+    : monthExpenses;
 
-  const monthPrefixes: Record<string, string> = {
-    nov2026: '2026-11',
-    oct2026: '2026-10',
-    sep2026: '2026-09',
-  };
+  const stats = computeMonthStats(scopedExpenses, getBudget(currentMonthKey), categories, currentMonthKey);
+  const monthAdjustments = budgetAdjustments.filter(
+    (item) => item.date.slice(0, 7) === currentMonthKey && item.delta > 0,
+  );
+  const adjustmentSum = monthAdjustments.reduce((sum, item) => sum + item.delta, 0);
+  const adjustmentTopLabel = topAdjustmentLabel(monthAdjustments);
+  const recentExpenses = [...scopedExpenses]
+    .sort((a, b) => b.date.localeCompare(a.date))
+    .slice(0, 3);
 
-  const currentMonthExpenses = React.useMemo(() => {
-    let list: any[] = [];
-    if (!isActuallyDemo) {
-      try {
-        const saved = localStorage.getItem('app-expenses-list');
-        if (saved !== null) {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed)) {
-            const prefix = monthPrefixes[selectedMonthId] || '2026-11';
-            list = parsed
-              .filter((e: any) => !['e1','e2','e3','e4','e5','e6','e7','oe1','oe2','oe3','oe4','oe5','oe6','oe7','se1','se2','se3','se4','se5'].includes(e.id))
-              .filter((e: any) => e.date?.startsWith(prefix));
-          }
-        }
-      } catch {}
-    } else {
-      list = currentMonth.expenses;
-    }
-
-    if (viewScope === 'personal' && activeMember) {
-      return list.filter((e: any) => {
-        if (e.memberId) return e.memberId === activeMember.id;
-        if (e.memberName && activeMember.name) return e.memberName.toLowerCase() === activeMember.name.toLowerCase();
-        return false;
-      });
-    }
-    return list;
-  }, [isActuallyDemo, selectedMonthId, currentMonth.expenses, viewScope, activeMember]);
-
-  const handleSaveScannedExpense = (exp: any) => {
-    try {
-      const saved = localStorage.getItem('app-expenses-list');
-      const list = saved ? JSON.parse(saved) : [];
-      const updated = [exp, ...list];
-      localStorage.setItem('app-expenses-list', JSON.stringify(updated));
-    } catch {}
-    setShowReceiptScanner(false);
-  };
+  const safePerDay = safeToSpendPerDay(stats);
+  const impulsePerDay = impulseAllowancePerDay(stats);
+  const streak = computeImpulseStreak(scopedExpenses, categories);
+  const baseShare = baseSharePercent(stats);
+  const money = (amount: number) => (privacyMode ? '•••• ₽' : formatCurrency(Math.round(amount)));
 
   return (
     <div className="px-4 pt-3 pb-6 flex flex-col gap-4 w-full">
-      {/* Top Header with Family Profile Switcher and Security Lock */}
-      <div className="flex items-center justify-between">
-        <button
-          onClick={() => setShowFamilyModal(true)}
-          className="flex items-center gap-2.5 text-left group p-1 pr-2 rounded-2xl hover:bg-gray-100/70 dark:hover:bg-gray-800/60 transition-all min-w-0 flex-1 mr-1"
-          title="Нажмите, чтобы открыть Семейный кабинет"
-        >
-          <div
-            className="w-10 h-10 rounded-2xl text-white flex items-center justify-center font-black text-sm shadow-md flex-shrink-0"
-            style={{ backgroundColor: activeMember.color }}
+      {/* Top Header: profile + quick security actions (two neat rows, no truncation on 360px) */}
+      <div className="flex flex-col gap-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <button
+            onClick={() => setShowFamilyModal(true)}
+            className="flex items-center gap-2.5 text-left group p-1 pr-2 rounded-2xl hover:bg-gray-100/70 dark:hover:bg-gray-800/60 transition-all min-w-0 flex-1"
+            title="Нажмите, чтобы открыть семейный кабинет"
           >
-            {activeMember.avatar}
-          </div>
-          <div className="min-w-0 flex-1">
-            <h1 className="text-base font-extrabold text-gray-900 dark:text-white tracking-tight leading-tight">
-              Привет, {activeMember.name || 'Пользователь'}
-            </h1>
-            <div className="flex items-center gap-1.5 mt-0.5">
-              <span className="text-[11px] text-gray-400 dark:text-gray-400 font-medium flex-shrink-0">
-                {activeMember.roleLabel}
-              </span>
-              {isNewUser ? (
-                <span className="inline-flex items-center px-1.5 py-0.5 rounded-full bg-purple-50 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 text-[9px] font-bold border border-purple-200 dark:border-purple-800 flex-shrink-0">
-                  Новый профиль
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-[9px] font-bold border border-emerald-200 dark:border-emerald-800 flex-shrink-0">
-                  <Sparkles size={8} /> Норма
-                </span>
-              )}
+            <div
+              className="w-10 h-10 rounded-2xl text-white flex items-center justify-center font-black text-sm shadow-md flex-shrink-0"
+              style={{ backgroundColor: activeMember.color }}
+            >
+              {activeMember.avatar}
             </div>
-          </div>
-        </button>
+            <div className="min-w-0 flex-1">
+              <h1 className="text-base font-extrabold text-gray-900 dark:text-white tracking-tight leading-tight truncate">
+                Привет, {activeMember.name || 'Пользователь'}
+              </h1>
+              <div className="flex items-center gap-1.5 mt-0.5 min-w-0">
+                <span className="text-[11px] text-gray-400 dark:text-gray-400 font-medium whitespace-nowrap">
+                  {activeMember.roleLabel}
+                </span>
+                {isDemoMode ? (
+                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-purple-50 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 text-[9px] font-bold border border-purple-200 dark:border-purple-800 whitespace-nowrap">
+                    <Sparkles size={8} /> Демо
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-[9px] font-bold border border-emerald-200 dark:border-emerald-800 whitespace-nowrap">
+                    <span className="w-1 h-1 rounded-full bg-emerald-500" /> Бюджет активен
+                  </span>
+                )}
+              </div>
+            </div>
+          </button>
 
-        <div className="flex items-center gap-1.5 flex-shrink-0">
-          {/* View Scope Switcher: Личный vs Семейный */}
-          <div className="flex items-center bg-gray-100/90 dark:bg-[#1e2433] p-0.5 rounded-xl border border-gray-200/50 dark:border-gray-800">
+          <div className="flex items-center gap-1.5 flex-shrink-0">
+            <button
+              onClick={lockApp}
+              className="w-8 h-8 bg-white dark:bg-[#1e2433] rounded-xl flex items-center justify-center text-gray-500 hover:text-purple-600 dark:text-gray-400 shadow-xs border border-gray-100 dark:border-gray-800 transition-colors"
+              title="Заблокировать экран (PIN-код)"
+            >
+              <Lock size={15} />
+            </button>
+            <button
+              onClick={toggleTheme}
+              className="w-8 h-8 bg-white dark:bg-[#1e2433] rounded-xl flex items-center justify-center text-gray-500 dark:text-yellow-400 shadow-xs border border-gray-100 dark:border-gray-800 transition-colors"
+              title={isDark ? 'Включить светлую тему' : 'Включить тёмную тему'}
+            >
+              {isDark ? <Sun size={15} /> : <Moon size={15} />}
+            </button>
+            <button
+              onClick={() => setShowFamilyModal(true)}
+              className="w-8 h-8 bg-white dark:bg-[#1e2433] rounded-xl flex items-center justify-center text-gray-500 hover:text-purple-600 dark:text-gray-400 shadow-xs border border-gray-100 dark:border-gray-800 transition-colors"
+              title="Семейный профиль и роли"
+            >
+              <Users size={15} />
+            </button>
+          </div>
+        </div>
+
+        {/* View Scope Switcher: Личный vs Семейный (отдельная строка) */}
+        <div className="flex items-center gap-2">
+          <div className="flex-1 flex items-center bg-gray-100/90 dark:bg-[#1e2433] p-0.5 rounded-xl border border-gray-200/50 dark:border-gray-800">
             <button
               onClick={() => setViewScope('personal')}
-              className={`px-2 py-1 rounded-lg text-[10px] font-bold transition-all ${
+              className={`flex-1 py-1.5 rounded-lg text-[11px] font-bold transition-all ${
                 viewScope === 'personal'
                   ? 'bg-white dark:bg-[#2b3347] text-purple-700 dark:text-purple-300 shadow-xs'
                   : 'text-gray-400 hover:text-gray-700 dark:hover:text-gray-200'
               }`}
-              title="Режим: Только мои личные расходы и анализы"
+              title="Только мои расходы"
             >
               Мой
             </button>
             <button
               onClick={() => setViewScope('family')}
-              className={`px-2 py-1 rounded-lg text-[10px] font-bold transition-all ${
+              className={`flex-1 py-1.5 rounded-lg text-[11px] font-bold transition-all ${
                 viewScope === 'family'
                   ? 'bg-white dark:bg-[#2b3347] text-purple-700 dark:text-purple-300 shadow-xs'
                   : 'text-gray-400 hover:text-gray-700 dark:hover:text-gray-200'
               }`}
-              title="Режим: Общий семейный бюджет всей семьи"
+              title="Общий семейный бюджет"
             >
               Семья
             </button>
           </div>
 
-          {/* Privacy Mode Quick Toggle Pill */}
           {privacyMode && (
             <button
               onClick={() => setPrivacyMode(false)}
-              className="w-8 h-8 bg-purple-100 dark:bg-purple-950/80 rounded-xl flex items-center justify-center text-purple-700 dark:text-purple-300 shadow-xs border border-purple-300 dark:border-purple-800 transition-colors"
-              title="Приватный режим включен. Нажмите, чтобы отключить"
+              className="w-9 h-9 bg-purple-100 dark:bg-purple-950/80 rounded-xl flex items-center justify-center text-purple-700 dark:text-purple-300 shadow-xs border border-purple-300 dark:border-purple-800 transition-colors flex-shrink-0"
+              title="Приватный режим включён. Нажмите, чтобы отключить"
             >
-              <EyeOff size={15} />
+              <EyeOff size={16} />
             </button>
           )}
-
-          {/* Quick Lock Button */}
-          <button
-            onClick={lockApp}
-            className="w-8 h-8 bg-white dark:bg-[#1e2433] rounded-xl flex items-center justify-center text-gray-500 hover:text-purple-600 dark:text-gray-400 shadow-xs border border-gray-100 dark:border-gray-800 transition-colors"
-            title="Заблокировать экран (PIN-код)"
-          >
-            <Lock size={15} />
-          </button>
-          {/* Dark Mode Quick Toggle */}
-          <button
-            onClick={toggleTheme}
-            className="w-8 h-8 bg-white dark:bg-[#1e2433] rounded-xl flex items-center justify-center text-gray-500 dark:text-yellow-400 shadow-xs border border-gray-100 dark:border-gray-800 transition-colors"
-            title={isDark ? 'Включить светлую тему' : 'Включить тёмную тему'}
-          >
-            {isDark ? <Sun size={15} /> : <Moon size={15} />}
-          </button>
         </div>
       </div>
 
-      {/* Quick Access Action Hub */}
-      <div className="grid grid-cols-4 gap-2">
+      {/* Quick expense actions */}
+      <div className="grid grid-cols-2 gap-2.5">
         <button
-          onClick={() => navigate('/analyses')}
-          className="p-2.5 rounded-2xl bg-white dark:bg-[#161b26] border border-purple-100/60 dark:border-purple-500/20 shadow-xs flex flex-col items-center justify-center gap-1 active:scale-95 transition-all hover:border-purple-300 group"
-          title="Загрузить лабораторный бланк (PDF / фото)"
+          onClick={() => setScannerMode('scan')}
+          className="relative overflow-hidden p-3.5 rounded-3xl text-left text-white bg-gradient-to-br from-purple-700 via-purple-800 to-indigo-900 border border-purple-400/30 shadow-lg shadow-purple-500/20 active:scale-[0.98] transition-all group"
+          title="Сфотографировать чек и разобрать позиции"
         >
-          <div className="w-8 h-8 rounded-xl bg-purple-50 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 flex items-center justify-center group-hover:scale-105 transition-transform">
-            <FileUp size={16} />
+          <div className="absolute -top-6 -right-6 w-20 h-20 bg-white/10 rounded-full blur-xl" />
+          <div className="relative flex items-center gap-2">
+            <div className="w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center group-hover:scale-105 transition-transform">
+              <Camera size={18} />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-black leading-tight">Сфоткать чек</p>
+              <p className="text-[10px] text-purple-200 leading-tight mt-0.5">ИИ-разбор позиций</p>
+            </div>
           </div>
-          <span className="text-[10px] font-bold text-gray-700 dark:text-gray-300">+ Анализ</span>
         </button>
 
         <button
-          onClick={() => setShowReceiptScanner(true)}
-          className="p-2.5 rounded-2xl bg-white dark:bg-[#161b26] border border-purple-100/60 dark:border-purple-500/20 shadow-xs flex flex-col items-center justify-center gap-1 active:scale-95 transition-all hover:border-purple-300 group"
-          title="Сканировать или внести чек расхода"
+          onClick={() => setScannerMode('manual')}
+          className="p-3.5 rounded-3xl text-left bg-white dark:bg-[#161b26] border border-purple-100/60 dark:border-purple-500/20 shadow-sm active:scale-[0.98] transition-all hover:border-purple-300 group"
+          title="Внести расход вручную"
         >
-          <div className="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 flex items-center justify-center group-hover:scale-105 transition-transform">
-            <Receipt size={16} />
+          <div className="flex items-center gap-2">
+            <div className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 flex items-center justify-center group-hover:scale-105 transition-transform">
+              <Pencil size={18} />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-black leading-tight text-gray-900 dark:text-white">Внести вручную</p>
+              <p className="text-[10px] text-gray-400 leading-tight mt-0.5">Без фото и сканера</p>
+            </div>
           </div>
-          <span className="text-[10px] font-bold text-gray-700 dark:text-gray-300">+ Чек</span>
-        </button>
-
-        <button
-          onClick={() => setShowAiModal(true)}
-          className="p-2.5 rounded-2xl bg-white dark:bg-[#161b26] border border-purple-100/60 dark:border-purple-500/20 shadow-xs flex flex-col items-center justify-center gap-1 active:scale-95 transition-all hover:border-purple-300 group"
-          title="Консультация с ИИ-Врачом"
-        >
-          <div className="w-8 h-8 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 flex items-center justify-center group-hover:scale-105 transition-transform">
-            <Bot size={16} />
-          </div>
-          <span className="text-[10px] font-bold text-gray-700 dark:text-gray-300">ИИ-Врач</span>
-        </button>
-
-        <button
-          onClick={() => setShowFamilyModal(true)}
-          className="p-2.5 rounded-2xl bg-white dark:bg-[#161b26] border border-purple-100/60 dark:border-purple-500/20 shadow-xs flex flex-col items-center justify-center gap-1 active:scale-95 transition-all hover:border-purple-300 group"
-          title="Семейный профиль и роли"
-        >
-          <div className="w-8 h-8 rounded-xl bg-purple-50 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 flex items-center justify-center group-hover:scale-105 transition-transform">
-            <Users size={16} />
-          </div>
-          <span className="text-[10px] font-bold text-gray-700 dark:text-gray-300">Семья</span>
         </button>
       </div>
 
-      {/* Primary Visual Zone: Compact Health Radar with deep-link to detailed charts */}
-      <div className="flex flex-col gap-2">
-        <div className="flex items-center justify-between px-1">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <span className="text-xs font-bold uppercase tracking-wider text-gray-400 dark:text-gray-400 truncate">
-              Оценка здоровья
-            </span>
-            {isNewUser && (
-              <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-purple-50 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800 flex-shrink-0">
-                Ориентир норм
-              </span>
-            )}
-          </div>
-
-          <button
-            onClick={() => navigate('/analyses?tab=charts')}
-            className="flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11px] font-bold bg-purple-50 dark:bg-purple-950/60 hover:bg-purple-100 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800/80 transition-all active:scale-95 shadow-2xs flex-shrink-0"
-            title="Открыть все графики и диапазоны на странице Анализы"
-          >
-            <BarChart3 size={12} />
-            <span>Графика и свечи →</span>
-          </button>
-        </div>
-
-        {isNewUser && (
-          <div className="bg-purple-50/80 dark:bg-purple-950/40 p-2.5 rounded-2xl border border-purple-100 dark:border-purple-900/40 flex items-center gap-2 text-xs">
-            <span className="w-2 h-2 rounded-full bg-purple-500 animate-pulse flex-shrink-0" />
-            <p className="text-[11px] text-purple-900 dark:text-purple-200 font-medium leading-relaxed">
-              Показан ориентир клинических норм. Для расчёта персонального индекса загрузите первый лабораторный бланк.
-            </p>
-          </div>
-        )}
-
-        {/* Compact Health Radar Widget */}
-        <HealthIndex
-          score={currentMonth.score}
-          selectedMonthId={selectedMonthId}
-          onMonthChange={setSelectedMonthId}
-          availableMonths={monthsData.map((m) => ({ id: m.id, label: m.label }))}
-          isEmpty={isNewUser}
-        />
-      </div>
-
-      {/* Monthly Medical Finance Card */}
+      {/* Main budget overview */}
       <SpendingSummary
-        expenses={currentMonthExpenses}
-        monthLabel={currentMonth.label}
+        stats={stats}
+        monthLabel={currentMonthLabel}
+        receiptCount={scopedExpenses.length}
       />
 
-      {/* Key Biomarkers of the selected month */}
-      <div>
-        <div className="flex items-center justify-between mb-2.5 px-1">
-          <div>
-            <h3 className="text-xs font-bold uppercase tracking-wider text-gray-400 dark:text-gray-400">
-              Показатели анализов крови ({currentMonth.label})
-            </h3>
-            <p className="text-[11px] text-gray-400 dark:text-gray-400">
-              {isNewUser ? 'Ожидание первого медицинского бланка' : currentMonth.notes}
-            </p>
-          </div>
-          {!isNewUser && (
-            <span className="text-xs font-semibold text-purple-700 dark:text-purple-400">
-              {currentMonth.biomarkers.length} пок.
+      {/* Compact behavioral indicators: safe-to-spend + streak */}
+      <div className="grid grid-cols-2 gap-2.5">
+        <div className="bg-white dark:bg-[#161b26] rounded-3xl p-3.5 border border-purple-100/60 dark:border-purple-500/20 shadow-sm card-animate transition-colors min-w-0">
+          <div className="flex items-center gap-1.5 mb-1">
+            <Wallet size={13} className="text-emerald-500 flex-shrink-0" />
+            <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400 dark:text-gray-400 truncate">
+              Можно сегодня
             </span>
-          )}
+          </div>
+          <p className="text-xl font-black text-gray-900 dark:text-white tracking-tight leading-tight truncate">
+            {money(safePerDay)}
+          </p>
+          <p className="text-[10px] text-gray-400 dark:text-gray-500 mt-0.5 truncate">
+            на радости: {money(impulsePerDay)}
+          </p>
         </div>
 
-        {isNewUser ? (
-          <div className="bg-purple-50/40 dark:bg-[#161b26]/50 rounded-3xl p-5 border border-dashed border-purple-200 dark:border-purple-800/60 text-center">
-            <p className="text-xs font-medium text-gray-500 dark:text-gray-400 max-w-[260px] mx-auto">
-              Биомаркеры появятся здесь после расшифровки вашего первого бланка анализов
-            </p>
+        <div className="bg-white dark:bg-[#161b26] rounded-3xl p-3.5 border border-purple-100/60 dark:border-purple-500/20 shadow-sm card-animate transition-colors min-w-0">
+          <div className="flex items-center gap-1.5 mb-1">
+            <Flame size={13} className="text-orange-500 flex-shrink-0" />
+            <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400 dark:text-gray-400 truncate">
+              Серия без срывов
+            </span>
           </div>
-        ) : (
-          <div className="space-y-2.5">
-            {currentMonth.biomarkers.map((bio) => (
-              <BiomarkerCard key={bio.id} biomarker={bio} />
-            ))}
-          </div>
-        )}
+          <p className="text-xl font-black text-gray-900 dark:text-white tracking-tight leading-tight truncate">
+            {streak} дн. чисто
+          </p>
+          <p className="text-[10px] text-gray-400 dark:text-gray-500 mt-0.5 truncate">
+            {baseShare}% база
+          </p>
+        </div>
       </div>
 
-      {/* 6-Month Trend Line Chart (Only shown when historical data exists) */}
-      {!isNewUser && (
-        <div className="bg-white dark:bg-[#161b26] rounded-3xl p-5 shadow-sm border border-purple-100/60 dark:border-purple-500/20 card-animate transition-colors">
-          <div className="flex items-center justify-between mb-3">
-            <div>
-              <h3 className="text-sm font-bold text-gray-900 dark:text-white tracking-tight">
-                Динамика индекса здоровья
-              </h3>
-              <p className="text-[11px] text-gray-400 dark:text-gray-400">За последние 6 месяцев (+8.8 п.)</p>
-            </div>
-            <div className="w-8 h-8 rounded-xl bg-purple-50 dark:bg-purple-950/60 flex items-center justify-center text-purple-700 dark:text-purple-400">
-              <Activity size={18} />
-            </div>
+      {/* Self-control: budget limit raises this month */}
+      {monthAdjustments.length > 0 && (
+        <button
+          onClick={() => navigate('/calibration')}
+          className="flex items-center gap-2.5 p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 text-left active:scale-[0.99] transition-all"
+          title="Открыть журнал корректировок"
+        >
+          <div className="w-8 h-8 rounded-xl bg-amber-100 dark:bg-amber-900/60 text-amber-700 dark:text-amber-300 flex items-center justify-center flex-shrink-0">
+            <AlertTriangle size={15} />
+          </div>
+          <div className="flex-1 min-w-0">
+            <p className="text-[11px] font-bold text-amber-900 dark:text-amber-200 truncate">
+              Самоконтроль: планку повышали {pluralize(monthAdjustments.length, 'раз', 'раза', 'раз')}{' '}
+              (+{privacyMode ? '•••• ₽' : formatCurrency(adjustmentSum)})
+            </p>
+            <p className="text-[9.5px] text-amber-700 dark:text-amber-300 truncate">
+              Чаще всего: {adjustmentTopLabel} · открыть журнал корректировок
+            </p>
+          </div>
+          <ChevronRight size={15} className="text-amber-400 flex-shrink-0" />
+        </button>
+      )}
+
+      {/* Attention zones: impulse vs essential */}
+      <AttentionZones categories={stats.categories} />
+
+      {/* Calibration shortcut */}
+      <button
+        onClick={() => navigate('/calibration')}
+        className="flex items-center gap-3 p-3.5 rounded-3xl bg-white dark:bg-[#161b26] border border-purple-100/60 dark:border-purple-500/20 shadow-sm text-left active:scale-[0.99] transition-all hover:border-purple-300"
+      >
+        <div className="w-9 h-9 rounded-xl bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 flex items-center justify-center flex-shrink-0">
+          <SlidersHorizontal size={17} />
+        </div>
+        <div className="flex-1 min-w-0">
+          <p className="text-xs font-bold text-gray-900 dark:text-white truncate">
+            Калибровка на {nextMonthLabel}
+          </p>
+          <p className="text-[10.5px] text-gray-400 truncate">
+            Сравните факт с планкой и плавно снизьте импульсы
+          </p>
+        </div>
+        <ChevronRight size={16} className="text-gray-300 dark:text-gray-600 flex-shrink-0" />
+      </button>
+
+      {/* Recent receipts */}
+      {recentExpenses.length > 0 && (
+        <div>
+          <div className="flex items-center justify-between mb-2 px-1">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-gray-400 dark:text-gray-400">
+              Последние чеки
+            </h3>
+            <button
+              onClick={() => navigate('/finances')}
+              className="text-[11px] font-bold text-purple-700 dark:text-purple-400 hover:underline flex items-center gap-0.5"
+            >
+              <span>Все расходы</span>
+              <ChevronRight size={12} />
+            </button>
           </div>
 
-          <div className="h-[140px] w-full overflow-hidden">
-            <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={demoHealthTrend}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" className="dark:stroke-gray-800" vertical={false} />
-                <XAxis
-                  dataKey="date"
-                  tick={{ fontSize: 11, fill: '#94a3b8', fontWeight: 500 }}
-                  axisLine={false}
-                  tickLine={false}
-                />
-                <YAxis
-                  domain={[76, 92]}
-                  tick={{ fontSize: 10, fill: '#94a3b8' }}
-                  axisLine={false}
-                  tickLine={false}
-                  width={28}
-                />
-                <Tooltip
-                  contentStyle={{
-                    background: '#0f172a',
-                    border: 'none',
-                    borderRadius: '12px',
-                    fontSize: '12px',
-                    color: '#fff',
-                    boxShadow: '0 8px 24px rgba(0,0,0,0.2)',
-                    padding: '6px 12px',
-                  }}
-                  formatter={(value: any) => [
-                    typeof value === 'number' ? value.toFixed(1) : String(value ?? ''),
-                    'Индекс',
-                  ]}
-                />
-                <Line
-                  type="monotone"
-                  dataKey="score"
-                  stroke="#7c3aed"
-                  strokeWidth={3}
-                  dot={{ fill: '#7c3aed', r: 4, strokeWidth: 2, stroke: '#ffffff' }}
-                  activeDot={{ r: 6, fill: '#7c3aed', stroke: '#ffffff', strokeWidth: 3 }}
-                />
-              </LineChart>
-            </ResponsiveContainer>
+          <div className="bg-white dark:bg-[#161b26] rounded-3xl border border-purple-100/60 dark:border-purple-500/20 shadow-sm overflow-hidden divide-y divide-gray-100 dark:divide-gray-800">
+            {recentExpenses.map((expense) => {
+              const category = getCategory(topCategoryId(expense.items));
+              const CategoryIcon = getCategoryIcon(category.id);
+              return (
+                <button
+                  key={expense.id}
+                  onClick={() => navigate('/finances')}
+                  className="w-full flex items-center gap-2.5 p-3 text-left hover:bg-gray-50/70 dark:hover:bg-gray-800/40 transition-colors"
+                >
+                  <div
+                    className="w-9 h-9 rounded-xl flex items-center justify-center flex-shrink-0"
+                    style={{ backgroundColor: `${category.color}1A`, color: category.color }}
+                  >
+                    <CategoryIcon size={16} />
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <p className="text-xs font-bold text-gray-900 dark:text-white truncate">
+                      {expense.merchant}
+                    </p>
+                    <p className="text-[10px] text-gray-400 truncate">
+                      {expense.date} · {pluralize(expense.items.length, 'позиция', 'позиции', 'позиций')}
+                    </p>
+                  </div>
+                  <div className="text-right flex-shrink-0 flex items-center gap-1.5">
+                    <span className="text-xs font-black text-gray-900 dark:text-white">
+                      {privacyMode ? '•••• ₽' : formatCurrency(expense.total)}
+                    </span>
+                    <Receipt size={13} className="text-gray-300 dark:text-gray-600" />
+                  </div>
+                </button>
+              );
+            })}
           </div>
         </div>
       )}
+
       {/* Family Cabinet Switcher Modal */}
       <FamilySwitcherModal
         isOpen={showFamilyModal}
         onClose={() => setShowFamilyModal(false)}
       />
 
-      {/* AI Doctor Modal */}
-      <AiDoctorModal
-        isOpen={showAiModal}
-        onClose={() => setShowAiModal(false)}
-      />
-
-      {/* Quick Receipt Scanner Modal */}
-      <ReceiptScannerModal
-        isOpen={showReceiptScanner}
-        onClose={() => setShowReceiptScanner(false)}
-        onSaveExpense={handleSaveScannedExpense}
-      />
+      {/* Receipt Scanner / Manual Entry Modal */}
+      {scannerMode && (
+        <ReceiptScannerModal
+          isOpen
+          initialMode={scannerMode}
+          onClose={() => setScannerMode(null)}
+        />
+      )}
     </div>
   );
 };

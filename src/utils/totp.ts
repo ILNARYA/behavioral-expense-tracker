@@ -74,7 +74,7 @@ export async function verifyTOTPCode(secret: string, enteredCode: string): Promi
 // Generate real scannable QR Code Data URL for Google Authenticator / Yandex Key
 export async function generateTOTPQRCodeUrl(secret: string, email: string): Promise<string> {
   const label = encodeURIComponent(email || 'User');
-  const issuer = encodeURIComponent('HealthFinancePWA');
+  const issuer = encodeURIComponent('BehavioralExpenseTracker');
   const otpAuthUrl = `otpauth://totp/${issuer}:${label}?secret=${secret}&issuer=${issuer}&algorithm=SHA1&digits=6&period=30`;
 
   try {

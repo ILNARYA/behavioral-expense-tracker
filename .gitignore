@@ -26,3 +26,8 @@ dist-ssr
 # Local private backup files
 src/data/personal_backup.ts
 *.bak
+# Secrets & AI config
+.env
+.env.*
+.deepseekignore
+AGENTS.md

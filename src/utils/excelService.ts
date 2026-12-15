@@ -1,5 +1,7 @@
 import * as XLSX from 'xlsx';
 import type { Expense, Biomarker, Doctor, HealthScore } from '../types';
+import type { Expense as FinanceExpense, MonthlyBudget } from '../types/finance';
+import { getCategory } from '../data/categories';
 
 interface ExportDataPayload {
   expenses: Expense[];
@@ -123,6 +125,59 @@ export function exportHealthDataToExcel({
   XLSX.utils.book_append_sheet(wb, wsRadar, 'Сводный_Индекс_Здоровья');
 
   const fileName = `Health_Finance_${monthName.replace(/\s+/g, '_')}_${new Date().toISOString().split('T')[0]}.xlsx`;
+  XLSX.writeFile(wb, fileName);
+  return fileName;
+}
+
+/**
+ * Экспорт финансового домена в Excel: чеки, позиции и месячные бюджеты
+ * (актуальная замена медицинского экспорта).
+ */
+export function exportFinanceDataToExcel(
+  expenses: FinanceExpense[],
+  budgets: Record<string, MonthlyBudget>,
+  monthName: string,
+): string {
+  const wb = XLSX.utils.book_new();
+  const sorted = [...expenses].sort((a, b) => a.date.localeCompare(b.date));
+
+  const expensesData = sorted.map((e, i) => ({
+    '№': i + 1,
+    'Дата': e.date,
+    'Магазин / Получатель': e.merchant,
+    'Сумма (₽)': e.total,
+    'Источник': e.source === 'vision' ? 'ИИ-скан' : 'Вручную',
+    'Член семьи': e.memberName || '—',
+    'Номер чека': e.fiscalNumber || '—',
+  }));
+  const wsExpenses = XLSX.utils.json_to_sheet(expensesData);
+  XLSX.utils.book_append_sheet(wb, wsExpenses, 'Расходы');
+
+  const itemsData = sorted.flatMap((e) =>
+    (e.items ?? []).map((it) => ({
+      'Дата': e.date,
+      'Магазин': e.merchant,
+      'Позиция': it.name,
+      'Цена (₽)': it.price,
+      'Количество': it.qty,
+      'Сумма (₽)': Math.round(it.price * it.qty * 100) / 100,
+      'Категория': getCategory(it.categoryId).label,
+    })),
+  );
+  const wsItems = XLSX.utils.json_to_sheet(itemsData);
+  XLSX.utils.book_append_sheet(wb, wsItems, 'Позиции_Чека');
+
+  const budgetsData = Object.values(budgets).map((b) => ({
+    'Месяц': b.month,
+    'Общий лимит (₽)': b.totalLimit,
+    'Лимиты по категориям': (b.categoryLimits ?? [])
+      .map((c) => `${c.categoryId}: ${c.limit}`)
+      .join('; '),
+  }));
+  const wsBudgets = XLSX.utils.json_to_sheet(budgetsData);
+  XLSX.utils.book_append_sheet(wb, wsBudgets, 'Бюджеты');
+
+  const fileName = `Finance_${monthName.replace(/\s+/g, '_')}_${new Date().toISOString().split('T')[0]}.xlsx`;
   XLSX.writeFile(wb, fileName);
   return fileName;
 }

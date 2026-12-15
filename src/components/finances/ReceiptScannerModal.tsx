@@ -1,351 +1,317 @@
-import React, { useState, useRef } from 'react';
+import React, { useRef, useState } from 'react';
 import {
-  Camera, Upload, X, Check, Loader2,
-  Receipt, Stethoscope, TestTube, Pill, HeartPulse,
-  Store, CloudUpload
+  Camera, Upload, X, Check, Loader2, Receipt, Store, Plus, Trash2,
+  Sparkles, ChevronDown, ChevronLeft, Pencil, AlertCircle, FileText,
 } from 'lucide-react';
 import { useFamily } from '../../context/FamilyContext';
-import type { Expense } from '../../types';
-import { CustomSelect } from '../common/CustomSelect';
+import { useFinance } from '../../context/FinanceContext';
+import { useReceiptScanner } from '../../hooks/useReceiptScanner';
+import { EXPENSE_CATEGORIES, getCategory, getCategoryIcon, guessCategoryId } from '../../data/categories';
+import { normalizeCategoryId } from '../../utils/receiptVision';
+import type { ExpenseSource, ReceiptItem } from '../../types/finance';
+import { formatCurrency } from '../../utils/formatters';
 
 interface Props {
   isOpen: boolean;
   onClose: () => void;
-  onSaveExpense: (expense: Expense) => void;
+  initialMode?: 'scan' | 'manual';
 }
 
-interface ParsedReceipt {
-  merchant: string;
-  date: string;
-  category: Expense['category'];
-  items: { name: string; price: number }[];
-  total: number;
-  doctor?: string;
-  specialty?: string;
-  fiscalNumber: string;
+interface DraftItem {
+  id: string;
+  name: string;
+  price: string;
+  qty: string;
+  categoryId: string;
+  /** Категория подобрана автоматически и может обновиться при правке названия. */
+  categoryAuto: boolean;
 }
 
-const sampleReceipts: Record<string, ParsedReceipt> = {
-  pharmacy: {
-    merchant: 'Аптечная сеть «Ригла»',
-    date: '2026-11-15',
-    category: 'medicine',
-    items: [
-      { name: 'Дюспаталин капс. 200мг №30', price: 1450 },
-      { name: 'Аквадетрим (Витамин D3) 15000 МЕ', price: 820 },
-      { name: 'Магне В6 форте табл. №30', price: 780 },
-    ],
-    total: 3050,
-    fiscalNumber: 'ФД: 0849102 · ФП: 91827401',
-  },
-  clinic: {
-    merchant: 'Клинический госпиталь МЕДСИ',
-    date: '2026-11-14',
-    category: 'doctor',
-    doctor: 'Д-р Петров М.В.',
-    specialty: 'Кардиолог',
-    items: [
-      { name: 'Первичная консультация кардиолога', price: 4500 },
-      { name: 'ЭКГ с нагрузочной пробой и расшифровкой', price: 1500 },
-    ],
-    total: 6000,
-    fiscalNumber: 'ФД: 1049281 · ФП: 48192048',
-  },
-  lab: {
-    merchant: 'Медицинская лаборатория Инвитро',
-    date: '2026-11-12',
-    category: 'analysis',
-    items: [
-      { name: 'Липидный профиль расширенный', price: 2600 },
-      { name: 'Гликированный гемоглобин (HbA1c)', price: 950 },
-      { name: 'Взятие венозной крови одноразовой системой', price: 300 },
-    ],
-    total: 3850,
-    fiscalNumber: 'ФД: 0948192 · ФП: 73910284',
-  },
+const DEMO_RECEIPT: { merchant: string; items: { name: string; price: number; categoryId: string }[] } = {
+  merchant: 'Пятёрочка',
+  items: [
+    // Специально «ошибочная» категория от OCR: чипсы распознаны как продукты.
+    { name: 'Чипсы Lays', price: 219, categoryId: 'groceries' },
+    { name: 'Кола 1,5 л', price: 189, categoryId: 'junkfood' },
+    { name: 'Молоко 2,5% 1 л', price: 92, categoryId: 'groceries' },
+    { name: 'Хлеб «Бородинский»', price: 68, categoryId: 'groceries' },
+    { name: 'Сыр «Российский»', price: 459, categoryId: 'groceries' },
+    { name: 'Капучино 0,3 л', price: 289, categoryId: 'coffee' },
+    { name: 'Шоколад «Алёнка»', price: 159, categoryId: 'junkfood' },
+    { name: 'Печенье Oreo', price: 169, categoryId: 'snacks' },
+    { name: 'Брелок-магнитик', price: 349, categoryId: 'trinkets' },
+  ],
 };
 
-const categoryLabels: Record<Expense['category'], string> = {
-  doctor: 'Приём врача',
-  analysis: 'Анализы',
-  medicine: 'Лекарства',
-  procedure: 'Процедуры',
+const DEMO_TOTAL = DEMO_RECEIPT.items.reduce((s, i) => s + i.price, 0);
+
+/** Имитация электронного PDF-чека из банка (Сбер / Т-Банк / ОФД): выписка по карте. */
+const DEMO_PDF_RECEIPT: { merchant: string; fiscalNumber: string; items: { name: string; price: number; categoryId: string }[] } = {
+  merchant: 'Т-Банк · выписка по карте',
+  fiscalNumber: 'Док. № T-2026-1182 · MCC 5812',
+  items: [
+    { name: 'ВкусВилл — покупка продуктов', price: 1840, categoryId: 'groceries' },
+    { name: 'Яндекс Такси — поездка', price: 640, categoryId: 'transport' },
+    { name: 'Кофемания — кофе навынос', price: 320, categoryId: 'coffee' },
+    { name: 'Подписка онлайн-кинотеатр', price: 399, categoryId: 'other' },
+  ],
 };
 
-const categoryIcons: Record<Expense['category'], React.ComponentType<{ size?: number; className?: string }>> = {
-  doctor: Stethoscope,
-  analysis: TestTube,
-  medicine: Pill,
-  procedure: HeartPulse,
+const DEMO_PDF_TOTAL = DEMO_PDF_RECEIPT.items.reduce((s, i) => s + i.price, 0);
+
+let draftSeq = 0;
+const nextDraftId = () => `draft-${Date.now()}-${++draftSeq}`;
+
+const num = (value: string) => {
+  const parsed = Number.parseFloat(String(value).replace(',', '.'));
+  return Number.isFinite(parsed) ? parsed : 0;
 };
 
-export const ReceiptScannerModal: React.FC<Props> = ({ isOpen, onClose, onSaveExpense }) => {
-  const { members, activeMemberId, addExpenseToMember, syncWithGoogleSheets, appsScriptUrl } = useFamily();
+const todayIso = () => {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+};
+
+const emptyItem = (): DraftItem => ({
+  id: nextDraftId(),
+  name: '',
+  price: '',
+  qty: '1',
+  categoryId: 'other',
+  categoryAuto: true,
+});
+
+const itemTotal = (item: DraftItem) => num(item.price) * (num(item.qty) || 1);
+
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+export const ReceiptScannerModal: React.FC<Props> = ({ isOpen, onClose, initialMode = 'scan' }) => {
+  const { addExpense } = useFinance();
+  const { activeMember } = useFamily();
+  const { loading, step, error, scan, reset } = useReceiptScanner();
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const [loading, setLoading] = useState(false);
-  const [loadingStep, setLoadingStep] = useState('');
-  const [parsedData, setParsedData] = useState<ParsedReceipt | null>(null);
-  const [targetMemberId, setTargetMemberId] = useState<string>(activeMemberId);
-  const [syncToSheets, setSyncToSheets] = useState(true);
-  const [ocrEngine, setOcrEngine] = useState<'gemini' | 'local'>('local');
+  const [stage, setStage] = useState<'capture' | 'edit'>(initialMode === 'manual' ? 'edit' : 'capture');
+  const [items, setItems] = useState<DraftItem[]>(initialMode === 'manual' ? [emptyItem()] : []);
+  const [merchant, setMerchant] = useState('');
+  const [date, setDate] = useState(todayIso);
+  const [fiscalNumber, setFiscalNumber] = useState('');
+  const [source, setSource] = useState<ExpenseSource>(initialMode === 'manual' ? 'manual' : 'vision');
+  const [openCategoryId, setOpenCategoryId] = useState<string | null>(null);
+  const [demoLoading, setDemoLoading] = useState(false);
+  const [demoStep, setDemoStep] = useState('');
 
   if (!isOpen) return null;
 
-  const apiKey = localStorage.getItem('app-gemini-api-key') || '';
+  const scanning = loading || demoLoading;
+  const total = items.reduce((s, item) => s + itemTotal(item), 0);
+  const baseTotal = items.reduce(
+    (s, item) => (getCategory(item.categoryId).type === 'essential' ? s + itemTotal(item) : s),
+    0,
+  );
+  const impulseTotal = total - baseTotal;
+  const validItems: ReceiptItem[] = items
+    .map((item) => ({
+      id: item.id,
+      name: item.name.trim(),
+      price: num(item.price),
+      qty: num(item.qty) || 1,
+      categoryId: normalizeCategoryId(item.categoryId, item.name),
+    }))
+    .filter((item) => item.name.length > 0 && item.price > 0);
+  const canSave = validItems.length > 0;
 
-  const runOcrSimulation = async (sampleKey: string) => {
-    setLoading(true);
-    setParsedData(null);
-    setOcrEngine('local');
-
-    setLoadingStep('Оптическое сканирование фотоснимка чека (OCR)...');
-    await new Promise((r) => setTimeout(r, 600));
-
-    setLoadingStep('Считывание QR-кода ФНС и фискальных реквизитов...');
-    await new Promise((r) => setTimeout(r, 600));
-
-    setLoadingStep('Распознавание номенклатуры препаратов и цен...');
-    await new Promise((r) => setTimeout(r, 500));
-
-    const receipt = sampleReceipts[sampleKey] || sampleReceipts.pharmacy;
-    setParsedData({
-      ...receipt,
-      date: new Date().toISOString().split('T')[0],
-    });
-    setLoading(false);
+  const applyScannedItems = (list: { name: string; price: number; categoryId: string }[]) => {
+    setItems(
+      list.map((item) => ({
+        id: nextDraftId(),
+        name: item.name,
+        price: item.price ? String(item.price) : '',
+        qty: '1',
+        categoryId: normalizeCategoryId(item.categoryId, item.name),
+        categoryAuto: false,
+      })),
+    );
+    setOpenCategoryId(null);
   };
 
-  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+  const handleFileUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
     if (!file) return;
 
-    setLoading(true);
-    setParsedData(null);
+    const result = await scan(file);
+    if (!result) return;
 
-    // 1. If user configured Gemini API Key or Apps Script relay, perform real Multimodal OCR
-    if (apiKey || (appsScriptUrl && appsScriptUrl.includes('script.google.com'))) {
-      setLoadingStep('Подключение к нейросети Google Gemini Vision...');
-      try {
-        const reader = new FileReader();
-        const base64Promise = new Promise<string>((resolve, reject) => {
-          reader.onload = () => {
-            const res = reader.result as string;
-            const base64 = res.includes(',') ? res.split(',')[1] : res;
-            resolve(base64);
-          };
-          reader.onerror = reject;
-        });
-        reader.readAsDataURL(file);
-        const base64Data = await base64Promise;
+    setMerchant(result.merchant || file.name.replace(/\.[^.]+$/, ''));
+    setDate(result.date || todayIso());
+    setFiscalNumber(result.fiscalNumber || '');
+    setSource('vision');
+    applyScannedItems(result.items.map((i) => ({ name: i.name, price: i.price, categoryId: i.categoryId })));
+    setStage('edit');
+  };
 
-        setLoadingStep('Нейросетевое распознавание чека и товарных позиций...');
-        const prompt = `Ты медицинский ассистент-OCR. Внимательно распознай этот фискальный чек или медицинский документ на русском языке.
-Верни ТОЛЬКО валидный JSON без markdown форматирования:
-{
-  "merchant": "Название клиники или аптеки",
-  "date": "YYYY-MM-DD",
-  "category": "doctor" или "analysis" или "medicine" или "procedure",
-  "items": [{"name": "Название препарата или услуги", "price": 100}],
-  "total": 100,
-  "doctor": "ФИО врача если указано или пустая строка",
-  "specialty": "Специальность врача если есть или пустая строка",
-  "fiscalNumber": "ФД/ФП или номер чека"
-}`;
-
-        const mime = file.type || 'image/jpeg';
-        let rawAiText = '';
-
-        // Попытка 1: Через Google Apps Script Cloud Relay (без блокировок)
-        if (appsScriptUrl && appsScriptUrl.includes('script.google.com')) {
-          try {
-            const gasRes = await fetch(appsScriptUrl, {
-              method: 'POST',
-              headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-              body: JSON.stringify({
-                action: 'geminiVision',
-                image: base64Data,
-                mimeType: mime,
-                prompt,
-                apiKey: apiKey.trim(),
-              }),
-            });
-            if (gasRes.ok) {
-              const gasData = await gasRes.json();
-              if (gasData.success && gasData.text) {
-                rawAiText = gasData.text;
-              }
-            }
-          } catch (gasErr) {
-            console.warn('Apps Script Gemini Vision relay notice:', gasErr);
-          }
-        }
-
-        // Попытка 2: Прямой запрос к Google API с перебором современных моделей
-        if (!rawAiText && apiKey.trim()) {
-          const candidateModels = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'];
-          for (const model of candidateModels) {
-            try {
-              const res = await fetch(
-                `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey.trim()}`,
-                {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({
-                    contents: [
-                      {
-                        parts: [
-                          { inline_data: { mime_type: mime, data: base64Data } },
-                          { text: prompt },
-                        ],
-                      },
-                    ],
-                  }),
-                }
-              );
-
-              if (res.ok) {
-                const data = await res.json();
-                rawAiText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-                if (rawAiText) break;
-              }
-            } catch (err) {
-              console.warn(`Gemini Vision ${model} error:`, err);
-            }
-          }
-        }
-
-        if (rawAiText) {
-          const cleanJson = rawAiText.replace(/```json/g, '').replace(/```/g, '').trim();
-          const parsed = JSON.parse(cleanJson);
-
-          setOcrEngine('gemini');
-          setParsedData({
-            merchant: parsed.merchant || file.name.replace(/\.[^/.]+$/, ''),
-            date: parsed.date || new Date().toISOString().split('T')[0],
-            category: (['doctor', 'analysis', 'medicine', 'procedure'].includes(parsed.category)
-              ? parsed.category
-              : 'medicine') as Expense['category'],
-            items:
-              Array.isArray(parsed.items) && parsed.items.length > 0
-                ? parsed.items
-                : [{ name: 'Медицинские препараты / услуги', price: Number(parsed.total) || 1000 }],
-            total: Number(parsed.total) || 1000,
-            doctor: parsed.doctor || '',
-            specialty: parsed.specialty || '',
-            fiscalNumber: parsed.fiscalNumber || 'ФД: 0849102 · ФП: 91827401',
-          });
-          setLoading(false);
-          return;
-        }
-      } catch (geminiErr) {
-        console.warn('Gemini Vision OCR error, falling back to local OCR:', geminiErr);
-      }
+  const loadDemoReceipt = async () => {
+    reset();
+    setDemoLoading(true);
+    for (const text of [
+      'Оптическое сканирование тестового чека…',
+      'Считывание QR-кода ФНС и кассовых реквизитов…',
+      'Разбивка на позиции и авто-категории…',
+    ]) {
+      setDemoStep(text);
+      await wait(420);
     }
+    setMerchant(DEMO_RECEIPT.merchant);
+    setDate(todayIso());
+    setFiscalNumber('ФД: 1002041 · ФП: 7610293');
+    setSource('vision');
+    applyScannedItems(DEMO_RECEIPT.items);
+    setStage('edit');
+    setDemoLoading(false);
+  };
 
-    // 2. Fallback: Built-in local optical scanner (works with 0 setup / offline)
-    setOcrEngine('local');
-    setLoadingStep('Оптическое сканирование фотоснимка чека (OCR)...');
-    await new Promise((r) => setTimeout(r, 600));
-
-    setLoadingStep('Считывание QR-кода ФНС и фискальных реквизитов...');
-    await new Promise((r) => setTimeout(r, 600));
-
-    setLoadingStep('Распознавание номенклатуры препаратов и цен...');
-    await new Promise((r) => setTimeout(r, 500));
-
-    const fileName = file.name.toLowerCase();
-    let sampleKey = 'pharmacy';
-    if (fileName.includes('клиник') || fileName.includes('врач') || fileName.includes('прием') || fileName.includes('медси')) {
-      sampleKey = 'clinic';
-    } else if (fileName.includes('анализ') || fileName.includes('инвитро') || fileName.includes('кров') || fileName.includes('гемотест')) {
-      sampleKey = 'lab';
+  const loadDemoPdfReceipt = async () => {
+    reset();
+    setDemoLoading(true);
+    for (const text of [
+      'Открытие PDF-квитанции банка…',
+      'Извлечение операций по карте и получателей…',
+      'Определение категорий по MCC и описанию…',
+    ]) {
+      setDemoStep(text);
+      await wait(420);
     }
+    setMerchant(DEMO_PDF_RECEIPT.merchant);
+    setDate(todayIso());
+    setFiscalNumber(DEMO_PDF_RECEIPT.fiscalNumber);
+    setSource('vision');
+    applyScannedItems(DEMO_PDF_RECEIPT.items);
+    setStage('edit');
+    setDemoLoading(false);
+  };
 
-    const baseReceipt = sampleReceipts[sampleKey] || sampleReceipts.pharmacy;
-    setParsedData({
-      ...baseReceipt,
-      date: new Date().toISOString().split('T')[0],
+  const startManual = () => {
+    reset();
+    setSource('manual');
+    setMerchant('');
+    setDate(todayIso());
+    setFiscalNumber('');
+    setItems([emptyItem()]);
+    setOpenCategoryId(null);
+    setStage('edit');
+  };
+
+  const resetToCapture = () => {
+    reset();
+    setStage(initialMode === 'manual' ? 'edit' : 'capture');
+    setItems(initialMode === 'manual' ? [emptyItem()] : []);
+    setMerchant('');
+    setFiscalNumber('');
+    setOpenCategoryId(null);
+    if (initialMode === 'manual') setSource('manual');
+  };
+
+  const patchItem = (id: string, patch: Partial<DraftItem>) => {
+    setItems((prev) => prev.map((item) => (item.id === id ? { ...item, ...patch } : item)));
+  };
+
+  const handleNameChange = (id: string, name: string) => {
+    setItems((prev) =>
+      prev.map((item) =>
+        item.id === id
+          ? { ...item, name, categoryId: item.categoryAuto ? guessCategoryId(name) : item.categoryId }
+          : item,
+      ),
+    );
+  };
+
+  const chooseCategory = (id: string, categoryId: string) => {
+    patchItem(id, { categoryId, categoryAuto: false });
+    setOpenCategoryId(null);
+  };
+
+  const addItem = () => {
+    setItems((prev) => [...prev, emptyItem()]);
+    setOpenCategoryId(null);
+  };
+
+  const removeItem = (id: string) => {
+    setItems((prev) => {
+      const next = prev.filter((item) => item.id !== id);
+      return next.length > 0 ? next : [emptyItem()];
     });
-    setLoading(false);
+    setOpenCategoryId(null);
   };
 
   const handleSave = () => {
-    if (!parsedData) return;
-
-    const chosenMember = members.find((m) => m.id === targetMemberId) || members[0];
-
-    const newExpense: Expense = {
-      id: crypto.randomUUID(),
-      title: parsedData.merchant,
-      amount: parsedData.total,
-      date: parsedData.date,
-      category: parsedData.category,
-      doctor: parsedData.doctor,
-      specialty: parsedData.specialty,
-      memberId: chosenMember.id,
-      memberName: chosenMember.name,
-    };
-
-    onSaveExpense(newExpense);
-    addExpenseToMember(chosenMember.id, parsedData.total);
-
-    if (syncToSheets) {
-      syncWithGoogleSheets();
-    }
-
+    if (!canSave) return;
+    addExpense({
+      merchant: merchant.trim() || 'Магазин',
+      date: date || todayIso(),
+      source,
+      items: validItems,
+      fiscalNumber: fiscalNumber.trim() || undefined,
+      memberId: activeMember?.id,
+      memberName: activeMember?.name,
+    });
     onClose();
-    setParsedData(null);
   };
 
+  const title = stage === 'edit'
+    ? source === 'manual' ? 'Новая трата' : 'Проверьте позиции чека'
+    : 'Фотосканер чеков';
+  const subtitle = stage === 'edit'
+    ? 'Смените категорию, цену или добавьте позицию'
+    : 'ИИ разбирает чек на базовые и импульсивные покупки';
+
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/70 backdrop-blur-sm animate-fade-in p-3.5 select-none">
-      <div className="w-full max-w-[360px] bg-white dark:bg-[#161b26] rounded-3xl p-4.5 border border-purple-500/20 shadow-2xl animate-scale-in text-gray-900 dark:text-white max-h-[90vh] overflow-y-auto">
+    <div className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center bg-black/70 backdrop-blur-sm animate-fade-in">
+      <div className="w-full max-w-[390px] max-h-[92vh] overflow-y-auto bg-white dark:bg-[#161b26] rounded-t-3xl sm:rounded-3xl p-4 border border-purple-500/20 shadow-2xl text-gray-900 dark:text-white card-animate">
         {/* Header */}
         <div className="flex items-center justify-between pb-2.5 border-b border-gray-100 dark:border-gray-800">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-xl bg-purple-50 dark:bg-purple-950/60 flex items-center justify-center text-purple-700 dark:text-purple-400">
-              <Camera size={18} />
-            </div>
-            <div>
-              <h3 className="text-sm font-extrabold tracking-tight">
-                Фотосканер чеков
-              </h3>
-              <p className="text-[10px] text-gray-400">
-                ИИ-распознавание аптек и клиник
-              </p>
+          <div className="flex items-center gap-2 min-w-0">
+            {stage === 'edit' && initialMode !== 'manual' ? (
+              <button
+                onClick={resetToCapture}
+                className="w-8 h-8 rounded-xl bg-gray-100 dark:bg-gray-800 flex items-center justify-center text-gray-500 dark:text-gray-400 flex-shrink-0"
+                title="Вернуться к съёмке чека"
+              >
+                <ChevronLeft size={17} />
+              </button>
+            ) : (
+              <div className="w-8 h-8 rounded-xl bg-purple-50 dark:bg-purple-950/60 flex items-center justify-center text-purple-700 dark:text-purple-400 flex-shrink-0">
+                {stage === 'edit' ? <Pencil size={17} /> : <Camera size={18} />}
+              </div>
+            )}
+            <div className="min-w-0">
+              <h3 className="text-sm font-extrabold tracking-tight truncate">{title}</h3>
+              <p className="text-[10px] text-gray-400 truncate">{subtitle}</p>
             </div>
           </div>
           <button
             onClick={onClose}
-            className="w-7 h-7 rounded-full bg-gray-100 dark:bg-gray-800 flex items-center justify-center text-gray-400 hover:text-gray-700"
+            className="w-7 h-7 rounded-full bg-gray-100 dark:bg-gray-800 flex items-center justify-center text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 flex-shrink-0"
+            title="Закрыть"
           >
             <X size={15} />
           </button>
         </div>
 
-        {/* Camera / Upload Area */}
-        {!parsedData && !loading && (
+        {/* Capture screen */}
+        {stage === 'capture' && !scanning && (
           <div className="mt-3.5 space-y-3">
             <div className="flex justify-center">
-              {apiKey ? (
-                <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-[10px] text-emerald-700 dark:text-emerald-300 font-bold">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                  Gemini 1.5 Flash Vision OCR активен
-                </div>
-              ) : (
-                <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-purple-50 dark:bg-purple-950/60 border border-purple-200 dark:border-purple-800 text-[10px] text-purple-700 dark:text-purple-300 font-bold">
-                  <span>Встроенный OCR-движок</span>
-                  <span className="text-[9px] text-gray-400 font-normal">(Gemini API ключ в Настройках)</span>
-                </div>
-              )}
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-purple-50 dark:bg-purple-950/60 border border-purple-200 dark:border-purple-800 text-[10px] text-purple-700 dark:text-purple-300 font-bold">
+                <span className="w-1.5 h-1.5 rounded-full bg-purple-500 animate-pulse" />
+                <span>Gemini Vision · фото и PDF-квитанции</span>
+              </div>
             </div>
 
             <input
               ref={fileInputRef}
               type="file"
-              accept="image/*,.pdf"
-              capture="environment"
+              accept="image/*,application/pdf"
               onChange={handleFileUpload}
               className="hidden"
             />
@@ -357,11 +323,9 @@ export const ReceiptScannerModal: React.FC<Props> = ({ isOpen, onClose, onSaveEx
               <div className="w-14 h-14 rounded-2xl bg-white dark:bg-[#161b26] text-purple-700 dark:text-purple-400 flex items-center justify-center mx-auto mb-2.5 shadow-md group-hover:scale-105 transition-transform">
                 <Camera size={26} />
               </div>
-              <p className="text-sm font-bold text-gray-900 dark:text-white">
-                Сфотографировать чек
-              </p>
+              <p className="text-sm font-bold">Сфотографировать или загрузить чек</p>
               <p className="text-xs text-gray-400 mt-0.5">
-                Наведите камеру на бумажный чек или загрузите фото / PDF
+                Бумажный чек, фото из галереи или PDF из банка / ОФД (до 4 МБ)
               </p>
               <div className="mt-3 inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-purple-100/70 dark:bg-purple-950/80 text-purple-700 dark:text-purple-300 text-xs font-bold">
                 <Upload size={13} />
@@ -369,176 +333,278 @@ export const ReceiptScannerModal: React.FC<Props> = ({ isOpen, onClose, onSaveEx
               </div>
             </div>
 
-            {/* Quick Test Samples */}
-            <div className="bg-gray-50 dark:bg-[#1a202c]/60 p-3.5 rounded-2xl border border-gray-100 dark:border-gray-800">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400 block mb-2">
-                Быстрый тест на образцах чеков:
-              </span>
-              <div className="grid grid-cols-3 gap-2">
-                <button
-                  type="button"
-                  onClick={() => runOcrSimulation('pharmacy')}
-                  className="p-2 rounded-xl bg-white dark:bg-[#161b26] border border-purple-100 dark:border-purple-900/60 hover:border-purple-300 text-left transition-all shadow-xs"
-                >
-                  <span className="text-base block mb-0.5">💊</span>
-                  <p className="text-[11px] font-bold text-gray-900 dark:text-white truncate">Аптека</p>
-                  <p className="text-[9px] text-gray-400">Ригла · 3 050 ₽</p>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => runOcrSimulation('clinic')}
-                  className="p-2 rounded-xl bg-white dark:bg-[#161b26] border border-purple-100 dark:border-purple-900/60 hover:border-purple-300 text-left transition-all shadow-xs"
-                >
-                  <span className="text-base block mb-0.5">🩺</span>
-                  <p className="text-[11px] font-bold text-gray-900 dark:text-white truncate">Клиника</p>
-                  <p className="text-[9px] text-gray-400">Медси · 6 000 ₽</p>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => runOcrSimulation('lab')}
-                  className="p-2 rounded-xl bg-white dark:bg-[#161b26] border border-purple-100 dark:border-purple-900/60 hover:border-purple-300 text-left transition-all shadow-xs"
-                >
-                  <span className="text-base block mb-0.5">🧪</span>
-                  <p className="text-[11px] font-bold text-gray-900 dark:text-white truncate">Анализы</p>
-                  <p className="text-[9px] text-gray-400">Инвитро · 3 850 ₽</p>
-                </button>
+            {error && (
+              <div className="p-2.5 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 text-[11px] text-rose-700 dark:text-rose-300 flex items-start gap-1.5">
+                <AlertCircle size={14} className="flex-shrink-0 mt-0.5" />
+                <span className="leading-relaxed">{error}</span>
               </div>
-            </div>
+            )}
+
+            <button
+              type="button"
+              onClick={loadDemoReceipt}
+              className="w-full py-3 px-3 rounded-2xl bg-purple-700 hover:bg-purple-800 active:scale-[0.99] text-white shadow-lg shadow-purple-500/25 transition-all flex items-center gap-2.5 text-left"
+            >
+              <div className="w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center flex-shrink-0">
+                <Sparkles size={17} />
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="text-xs font-bold">Загрузить тестовый чек (демо)</p>
+                <p className="text-[10px] text-purple-200">
+                  Пятёрочка · 9 позиций · {formatCurrency(DEMO_TOTAL)}
+                </p>
+              </div>
+              <ChevronDown size={15} className="text-purple-200 -rotate-90" />
+            </button>
+
+            <button
+              type="button"
+              onClick={loadDemoPdfReceipt}
+              className="w-full py-3 px-3 rounded-2xl bg-indigo-600 hover:bg-indigo-700 active:scale-[0.99] text-white shadow-lg shadow-indigo-500/25 transition-all flex items-center gap-2.5 text-left"
+            >
+              <div className="w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center flex-shrink-0">
+                <FileText size={17} />
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="text-xs font-bold">Загрузить тестовый PDF-чек банка</p>
+                <p className="text-[10px] text-indigo-200">
+                  Т-Банк · выписка · {formatCurrency(DEMO_PDF_TOTAL)}
+                </p>
+              </div>
+              <ChevronDown size={15} className="text-indigo-200 -rotate-90" />
+            </button>
+
+            <button
+              type="button"
+              onClick={startManual}
+              className="w-full py-2.5 rounded-2xl border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-[#1a202c] text-gray-700 dark:text-gray-200 text-xs font-bold flex items-center justify-center gap-1.5 active:scale-[0.99] transition-all"
+            >
+              <Pencil size={14} />
+              <span>Внести вручную без фото</span>
+            </button>
           </div>
         )}
 
-        {/* Scanning Progress */}
-        {loading && (
-          <div className="py-8 text-center space-y-4 animate-fade-in">
+        {/* Scanning progress */}
+        {stage === 'capture' && scanning && (
+          <div className="py-8 text-center space-y-4 card-animate">
             <div className="relative w-20 h-28 mx-auto bg-gray-100 dark:bg-gray-800 rounded-2xl overflow-hidden border-2 border-purple-500 shadow-xl flex items-center justify-center">
               <Receipt size={36} className="text-purple-600 opacity-40" />
-              {/* Animated Laser Scanning Line */}
               <div className="absolute inset-x-0 h-1 bg-gradient-to-r from-purple-500 via-emerald-400 to-indigo-500 shadow-lg shadow-emerald-400/80 animate-bounce" />
             </div>
             <div>
-              <p className="text-sm font-black text-gray-900 dark:text-white">
-                ИИ считывает чек
-              </p>
+              <p className="text-sm font-black">ИИ считывает чек</p>
               <p className="text-xs text-purple-700 dark:text-purple-300 mt-1 min-h-[18px] font-medium">
-                {loadingStep}
+                {demoLoading ? demoStep : step}
               </p>
             </div>
             <Loader2 size={24} className="animate-spin text-purple-600 mx-auto" />
           </div>
         )}
 
-        {/* Parsed Result Form */}
-        {parsedData && !loading && (
-          <div className="mt-2.5 space-y-2.5 animate-fade-in">
-            {/* Top Success Banner */}
-            <div className="p-2 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 flex items-center justify-between text-xs">
-              <div className="flex items-center gap-1.5 text-emerald-800 dark:text-emerald-300 font-bold">
-                <Check size={14} />
-                <span className="text-[11px]">
-                  {ocrEngine === 'gemini' ? 'Распознано через Gemini Vision' : 'Чек распознан (ФНС валиден)'}
+        {/* Edit / confirmation screen */}
+        {stage === 'edit' && (
+          <div className="mt-2.5 space-y-2.5 card-animate">
+            <div className="p-2 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 flex items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-1.5 text-emerald-800 dark:text-emerald-300 font-bold min-w-0">
+                {source === 'vision' ? <Check size={14} className="flex-shrink-0" /> : <Pencil size={13} className="flex-shrink-0" />}
+                <span className="text-[11px] truncate">
+                  {source === 'vision' ? 'Позиции распознаны — проверьте категории' : 'Ручной ввод позиций'}
                 </span>
               </div>
-              <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-mono">
-                {parsedData.fiscalNumber}
-              </span>
-            </div>
-
-            {/* Merchant & Sum */}
-            <div className="bg-gray-50 dark:bg-[#1a202c] p-2.5 rounded-2xl border border-gray-200 dark:border-gray-700 space-y-1.5">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2 min-w-0">
-                  <Store size={15} className="text-purple-600 dark:text-purple-400 flex-shrink-0" />
-                  <span className="text-xs font-bold truncate">{parsedData.merchant}</span>
-                </div>
-                <span className="text-sm font-black text-purple-700 dark:text-purple-300">
-                  {parsedData.total.toLocaleString('ru-RU')} ₽
+              {fiscalNumber && (
+                <span className="text-[9px] text-emerald-600 dark:text-emerald-400 font-mono flex-shrink-0 max-w-[45%] truncate">
+                  {fiscalNumber}
                 </span>
-              </div>
-
-              {parsedData.doctor && (
-                <div className="flex items-center gap-1.5 text-[11px] text-gray-500 dark:text-gray-400 pt-1 border-t border-gray-200/50 dark:border-gray-700/50">
-                  <Stethoscope size={13} className="text-purple-600" />
-                  <span>Врач: <strong>{parsedData.doctor}</strong> ({parsedData.specialty})</span>
-                </div>
               )}
             </div>
 
-            {/* Itemized Table */}
-            <div>
-              <p className="text-[10px] font-bold text-gray-400 uppercase tracking-wider mb-1 px-1">
-                Позиции чека ({parsedData.items.length})
-              </p>
-              <div className="bg-white dark:bg-[#1a202c] rounded-2xl border border-gray-200 dark:border-gray-700 divide-y divide-gray-100 dark:divide-gray-800 overflow-hidden text-xs max-h-24 overflow-y-auto">
-                {parsedData.items.map((item, idx) => (
-                  <div key={idx} className="p-2 flex items-center justify-between">
-                    <span className="text-gray-700 dark:text-gray-300 truncate pr-2 text-[11px]">
-                      {item.name}
-                    </span>
-                    <span className="font-bold flex-shrink-0 text-[11px]">
-                      {item.price.toLocaleString('ru-RU')} ₽
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* Category and Family Member Selectors */}
-            <div className="grid grid-cols-2 gap-2 text-xs">
+            <div className="grid grid-cols-[1fr_116px] gap-2">
               <div>
-                <label className="text-[10px] font-bold text-gray-400 block mb-1">
-                  Категория расходов
-                </label>
-                <div className="flex items-center gap-1.5 p-2 rounded-xl bg-purple-50 dark:bg-purple-950/60 border border-purple-200 dark:border-purple-800 text-purple-900 dark:text-purple-200 font-bold">
-                  {React.createElement(categoryIcons[parsedData.category], { size: 14 })}
-                  <span>{categoryLabels[parsedData.category]}</span>
+                <label className="text-[10px] font-bold text-gray-400 block mb-1">Магазин</label>
+                <div className="flex items-center gap-1.5 px-2.5 py-2 rounded-xl bg-gray-50 dark:bg-[#1a202c] border border-gray-200 dark:border-gray-700">
+                  <Store size={14} className="text-purple-600 dark:text-purple-400 flex-shrink-0" />
+                  <input
+                    value={merchant}
+                    onChange={(e) => setMerchant(e.target.value)}
+                    placeholder="Название магазина"
+                    className="w-full bg-transparent text-xs font-bold text-gray-900 dark:text-white focus:outline-none placeholder:text-gray-400"
+                  />
                 </div>
               </div>
-
               <div>
-                <label className="text-[10px] font-bold text-gray-400 block mb-1">
-                  Член семьи
-                </label>
-                <CustomSelect
-                  value={targetMemberId}
-                  onChange={setTargetMemberId}
-                  options={members.map((m) => ({ value: m.id, label: `${m.name} (${m.roleLabel})` }))}
-                  buttonClassName="px-2.5 py-2 border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-[#1a202c] text-gray-900 dark:text-white"
+                <label className="text-[10px] font-bold text-gray-400 block mb-1">Дата</label>
+                <input
+                  type="date"
+                  value={date}
+                  onChange={(e) => setDate(e.target.value)}
+                  className="w-full px-2 py-2 rounded-xl bg-gray-50 dark:bg-[#1a202c] border border-gray-200 dark:border-gray-700 text-[11px] font-bold text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-purple-500/30"
                 />
               </div>
             </div>
 
-            {/* Google Sheets Sync Checkbox */}
-            <div className="flex items-center justify-between p-2 rounded-xl bg-emerald-50/50 dark:bg-emerald-950/30 border border-emerald-200/60 dark:border-emerald-800/40 text-xs">
-              <div className="flex items-center gap-1.5 text-emerald-800 dark:text-emerald-300">
-                <CloudUpload size={15} />
-                <span className="text-[10.5px] font-medium">Записать строку в Google Таблицу</span>
+            {/* Totals */}
+            <div className="p-2.5 rounded-2xl bg-gray-50 dark:bg-[#1a202c] border border-gray-200 dark:border-gray-700">
+              <div className="flex items-baseline justify-between">
+                <span className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">
+                  Итого по {items.length} {items.length === 1 ? 'позиции' : 'позициям'}
+                </span>
+                <span className="text-base font-black text-purple-700 dark:text-purple-300">
+                  {formatCurrency(total)}
+                </span>
               </div>
-              <input
-                type="checkbox"
-                checked={syncToSheets}
-                onChange={(e) => setSyncToSheets(e.target.checked)}
-                className="w-4 h-4 rounded text-purple-600 focus:ring-purple-500"
-              />
+              <div className="flex items-center gap-2 mt-1 text-[10px] font-bold">
+                <span className="px-1.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900/60">
+                  База {formatCurrency(baseTotal)}
+                </span>
+                <span className="px-1.5 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-900/60">
+                  Импульс {formatCurrency(impulseTotal)}
+                </span>
+              </div>
             </div>
 
-            {/* Action Buttons */}
+            {/* Items */}
+            <p className="text-[9.5px] text-gray-400 dark:text-gray-500 px-1 leading-snug">
+              Нажмите на категорию позиции, чтобы перекинуть её — например, чипсы из «Продуктов»
+              во «Вредную еду».
+            </p>
+            <div className="space-y-2 max-h-[36vh] overflow-y-auto pr-0.5">
+              {items.map((item) => {
+                const category = getCategory(item.categoryId);
+                const CategoryIcon = getCategoryIcon(item.categoryId);
+                const isOpenCategory = openCategoryId === item.id;
+                return (
+                  <div
+                    key={item.id}
+                    className="rounded-2xl border border-gray-200 dark:border-gray-700 bg-gray-50/70 dark:bg-[#1a202c]/70 p-2.5"
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        value={item.name}
+                        onChange={(e) => handleNameChange(item.id, e.target.value)}
+                        placeholder="Название позиции"
+                        className="flex-1 min-w-0 bg-transparent text-xs font-bold text-gray-900 dark:text-white focus:outline-none placeholder:text-gray-400"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => removeItem(item.id)}
+                        className="p-1 text-gray-300 hover:text-rose-500 transition-colors flex-shrink-0"
+                        title="Удалить позицию"
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 mt-1.5">
+                      <div className="flex items-center gap-0.5 px-1.5 py-1 rounded-lg bg-white dark:bg-[#161b26] border border-gray-200 dark:border-gray-700">
+                        <input
+                          value={item.price}
+                          onChange={(e) => patchItem(item.id, { price: e.target.value })}
+                          inputMode="decimal"
+                          placeholder="0"
+                          className="w-12 bg-transparent text-xs font-black text-gray-900 dark:text-white focus:outline-none text-right placeholder:text-gray-400"
+                          title="Цена, ₽"
+                        />
+                        <span className="text-[10px] text-gray-400 font-bold">₽</span>
+                      </div>
+                      <div className="flex items-center gap-0.5 px-1.5 py-1 rounded-lg bg-white dark:bg-[#161b26] border border-gray-200 dark:border-gray-700">
+                        <span className="text-[10px] text-gray-400 font-bold">×</span>
+                        <input
+                          value={item.qty}
+                          onChange={(e) => patchItem(item.id, { qty: e.target.value })}
+                          inputMode="decimal"
+                          className="w-6 bg-transparent text-xs font-bold text-gray-900 dark:text-white focus:outline-none text-center"
+                          title="Количество"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setOpenCategoryId(isOpenCategory ? null : item.id)}
+                        className="flex-1 min-w-0 flex items-center gap-1 px-2 py-1 rounded-lg border text-left transition-all"
+                        style={{
+                          backgroundColor: `${category.color}12`,
+                          borderColor: `${category.color}55`,
+                          color: category.color,
+                        }}
+                        title="Сменить категорию позиции"
+                      >
+                        <CategoryIcon size={12} className="flex-shrink-0" />
+                        <span className="text-[10px] font-bold truncate">{category.label}</span>
+                        <ChevronDown
+                          size={11}
+                          className={`ml-auto flex-shrink-0 transition-transform ${isOpenCategory ? 'rotate-180' : ''}`}
+                        />
+                      </button>
+                    </div>
+
+                    {isOpenCategory && (
+                      <div className="mt-2 grid grid-cols-3 gap-1.5">
+                        {EXPENSE_CATEGORIES.map((candidate) => {
+                          const CandidateIcon = getCategoryIcon(candidate.id);
+                          const selected = candidate.id === item.categoryId;
+                          return (
+                            <button
+                              key={candidate.id}
+                              type="button"
+                              onClick={() => chooseCategory(item.id, candidate.id)}
+                              className={`p-1.5 rounded-xl border text-left transition-all active:scale-95 ${
+                                selected
+                                  ? 'border-purple-600 bg-purple-50 dark:bg-purple-950/70'
+                                  : 'border-gray-200 dark:border-gray-700 bg-white dark:bg-[#161b26] hover:border-purple-300'
+                              }`}
+                            >
+                              <div className="flex items-center gap-1 min-w-0">
+                                <span style={{ color: candidate.color }} className="flex-shrink-0">
+                                  <CandidateIcon size={11} />
+                                </span>
+                                <span className="text-[9px] font-bold text-gray-800 dark:text-gray-200 truncate">
+                                  {candidate.label}
+                                </span>
+                              </div>
+                              <span
+                                className={`text-[8px] font-bold ${
+                                  candidate.type === 'impulse'
+                                    ? 'text-amber-600 dark:text-amber-400'
+                                    : 'text-emerald-600 dark:text-emerald-400'
+                                }`}
+                              >
+                                {candidate.type === 'impulse' ? 'Импульс' : 'База'}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              onClick={addItem}
+              className="w-full py-2 rounded-xl border border-dashed border-purple-300 dark:border-purple-700 text-purple-700 dark:text-purple-300 text-[11px] font-bold flex items-center justify-center gap-1.5 hover:bg-purple-50/60 dark:hover:bg-purple-950/40 transition-all"
+            >
+              <Plus size={13} />
+              <span>Добавить позицию вручную</span>
+            </button>
+
             <div className="flex gap-2 pt-1">
               <button
                 type="button"
                 onClick={handleSave}
-                className="flex-1 py-2.5 bg-purple-700 hover:bg-purple-800 text-white rounded-2xl font-bold text-xs shadow-lg shadow-purple-500/25 transition-all flex items-center justify-center gap-1.5"
+                disabled={!canSave}
+                className="flex-1 py-2.5 bg-purple-700 hover:bg-purple-800 text-white rounded-2xl font-bold text-xs shadow-lg shadow-purple-500/25 transition-all flex items-center justify-center gap-1.5 disabled:opacity-40 disabled:shadow-none"
               >
                 <Check size={15} />
-                <span>Добавить {parsedData.total.toLocaleString('ru-RU')} ₽</span>
+                <span>Сохранить {formatCurrency(total)}</span>
               </button>
               <button
                 type="button"
-                onClick={() => setParsedData(null)}
-                className="px-3 py-2.5 rounded-2xl border border-gray-200 dark:border-gray-700 text-xs text-gray-500 font-semibold"
+                onClick={initialMode === 'manual' ? startManual : resetToCapture}
+                className="px-3 py-2.5 rounded-2xl border border-gray-200 dark:border-gray-700 text-xs text-gray-500 dark:text-gray-400 font-semibold"
               >
-                Заново
+                {initialMode === 'manual' ? 'Очистить' : 'Заново'}
               </button>
             </div>
           </div>
