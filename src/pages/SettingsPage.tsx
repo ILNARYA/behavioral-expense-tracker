@@ -308,7 +308,11 @@ const SettingsPage: React.FC = () => {
     setSyncing(false);
     if (result.success) {
       setSyncSuccess(true);
-      const text = `✅ Синхронизировано (${nowTime()}): отправлено ${result.pushedReceipts}, загружено ${result.loadedReceipts} чеков и ${result.loadedItems} позиций`;
+      const rawInfo =
+        result.rawReceipts > result.loadedReceipts || result.rawItems > result.loadedItems
+          ? ` (загружено ${result.loadedReceipts} из ${result.rawReceipts} строк чеков, ${result.loadedItems} из ${result.rawItems} строк позиций)`
+          : '';
+      const text = `✅ Синхронизировано (${nowTime()}): отправлено ${result.pushedReceipts}, загружено ${result.loadedReceipts} чеков и ${result.loadedItems} позиций${rawInfo}`;
       setMessage(
         `Синхронизация завершена. Отправлено ${result.pushedReceipts} чеков и ${result.pushedBudgets} бюджетов; загружено ${result.loadedReceipts} чеков, ${result.loadedItems} позиций, ${result.loadedBudgets} бюджетов.`,
       );

@@ -79,6 +79,10 @@ export interface FinanceSyncResult {
   loadedReceipts: number;
   loadedItems: number;
   loadedBudgets: number;
+  /** Сколько сырых строк чеков вернул сервер (до парсинга/фильтрации). */
+  rawReceipts: number;
+  /** Сколько сырых строк позиций вернул сервер (до парсинга/фильтрации). */
+  rawItems: number;
 }
 
 const localDateKey = (date: Date) =>
@@ -520,6 +524,8 @@ export const FinanceProvider: FC<{ children: ReactNode }> = ({ children }) => {
       loadedReceipts: 0,
       loadedItems: 0,
       loadedBudgets: 0,
+      rawReceipts: 0,
+      rawItems: 0,
     };
     if (isDemoMode) return { ...empty, error: 'DEMO_MODE' };
     if (!appsScriptUrl) return { ...empty, error: 'BACKEND_NOT_CONFIGURED' };
@@ -606,6 +612,11 @@ export const FinanceProvider: FC<{ children: ReactNode }> = ({ children }) => {
         if (fresh) cloud = fresh;
       }
 
+      const rawReceipts = cloud.receipts.length;
+      const rawItems = cloud.items.length;
+      const fallbackOwnerId = userProfile.personalId || userProfile.id;
+      const fallbackOwnerName = userProfile.firstName || '';
+
       const remoteUsers = cloud.users.map((row) => normalizeRemoteUser(row));
       const resolveMember = (key?: string): { id: string; name: string } | undefined => {
         if (!key) return undefined;
@@ -614,13 +625,25 @@ export const FinanceProvider: FC<{ children: ReactNode }> = ({ children }) => {
         );
         if (localMember) return { id: localMember.id, name: localMember.name };
         const remoteUser = remoteUsers.find(
-          (u) => u.id === key || u.personalId === key || (u.email && u.email.toLowerCase() === key.toLowerCase()),
+          (u) =>
+            u.id === key ||
+            u.personalId === key ||
+            (u.personalId && u.personalId.toLowerCase() === key.toLowerCase()) ||
+            (u.email && u.email.toLowerCase() === key.toLowerCase()),
         );
         return remoteUser ? { id: key, name: remoteUser.name } : undefined;
       };
 
       const remoteExpenses = mapRemoteReceipts(cloud.receipts, cloud.items).map((expense) => {
         const member = resolveMember(expense.memberId);
+        // Если владелец в строке чека пустой — привязываем чек к текущему пользователю, а не отбрасываем.
+        if (!expense.memberId) {
+          return {
+            ...expense,
+            memberId: fallbackOwnerId,
+            memberName: expense.memberName || fallbackOwnerName || undefined,
+          };
+        }
         return {
           ...expense,
           memberId: member?.id || expense.memberId,
@@ -659,6 +682,8 @@ export const FinanceProvider: FC<{ children: ReactNode }> = ({ children }) => {
         loadedReceipts: remoteExpenses.length,
         loadedItems: remoteExpenses.reduce((sum, expense) => sum + expense.items.length, 0),
         loadedBudgets: remoteBudgets.length,
+        rawReceipts,
+        rawItems,
       };
     } catch (err) {
       return {

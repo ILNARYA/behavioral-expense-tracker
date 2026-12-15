@@ -207,6 +207,24 @@ function resolveSheet(ss, key) {
   return ss.getSheetByName(name) || getOrCreateSheet(ss, name);
 }
 
+function ensureSheetHeaders(sheet, headers) {
+  if (!headers || headers.length === 0) return;
+  var lastCol = sheet.getLastColumn();
+  var existing = [];
+  if (lastCol > 0) {
+    existing = sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(function (h) {
+      return h ? h.toString().trim().replace(/^\ufeff/, '') : '';
+    });
+  }
+  for (var i = 0; i < headers.length; i++) {
+    if (existing.indexOf(headers[i]) === -1) {
+      lastCol = lastCol + 1;
+      sheet.getRange(1, lastCol).setValue(headers[i]);
+      existing.push(headers[i]);
+    }
+  }
+}
+
 function getOrCreateSheet(ss, name, headers) {
   var sheet = ss.getSheetByName(name);
   if (!sheet) {
@@ -218,6 +236,8 @@ function getOrCreateSheet(ss, name, headers) {
       headerRange.setBackground('#f3e8ff');
       headerRange.setFontColor('#581c87');
     }
+  } else {
+    ensureSheetHeaders(sheet, headers);
   }
   return sheet;
 }

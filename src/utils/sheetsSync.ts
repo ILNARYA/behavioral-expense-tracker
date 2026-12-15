@@ -104,7 +104,7 @@ export async function fetchAllCloudData(): Promise<RemoteCloudData | null> {
         return {
           users: asRows(data.users),
           receipts: asRows(data.receipts),
-          items: asRows(data.receipt_items),
+          items: asRows(data.receipt_items ?? data.items),
           budgets: asRows(data.budgets),
           pullAllSupported: true,
         };
@@ -146,9 +146,9 @@ export function mapRemoteReceipts(receipts: SheetRow[], items: SheetRow[]): Expe
     const item: ReceiptItem = {
       id: String(pick(row, ['ID_позиции', 'ID_Позиции', 'id']) ?? crypto.randomUUID()),
       name: String(pick(row, ['Название', 'Название_товара', 'name']) ?? ''),
-      price: Number(pick(row, ['Цена', 'price']) ?? 0),
+      price: Number(pick(row, ['Цена', 'Сумма', 'price']) ?? 0),
       qty: Number(pick(row, ['Количество', 'quantity']) ?? 1) || 1,
-      categoryId: String(pick(row, ['Категория', 'Категория_ID', 'categoryId']) ?? 'other'),
+      categoryId: String(pick(row, ['Категория', 'Категория_ID', 'categoryId', 'category']) ?? 'other'),
     };
     (itemsByReceipt[receiptId] ??= []).push(item);
   }
@@ -159,9 +159,9 @@ export function mapRemoteReceipts(receipts: SheetRow[], items: SheetRow[]): Expe
       const sourceRaw = pick(row, ['Источник', 'source']);
       return {
         id,
-        merchant: String(pick(row, ['Магазин', 'merchant']) ?? ''),
+        merchant: String(pick(row, ['Магазин', 'merchant', 'Название_магазина']) ?? ''),
         date: String(pick(row, ['Дата', 'date']) ?? ''),
-        total: Number(pick(row, ['Общая_сумма', 'Сумма_итого', 'total']) ?? 0),
+        total: Number(pick(row, ['Общая_сумма', 'Сумма_итого', 'Сумма', 'amount', 'total']) ?? 0),
         fiscalNumber: pick(row, ['Номер_чека_OCR', 'fiscalNumber'])
           ? String(pick(row, ['Номер_чека_OCR', 'fiscalNumber']))
           : undefined,
@@ -169,8 +169,8 @@ export function mapRemoteReceipts(receipts: SheetRow[], items: SheetRow[]): Expe
           ? String(pick(row, ['Фото_ref', 'imageRef']))
           : undefined,
         source: (sourceRaw === 'vision' ? 'vision' : 'manual') as ExpenseSource,
-        memberId: pick(row, ['Пользователь_ID', 'Персональный_ID', 'memberId'])
-          ? String(pick(row, ['Пользователь_ID', 'Персональный_ID', 'memberId']))
+        memberId: pick(row, ['Пользователь_ID', 'Персональный_ID', 'ID_Пользователя', 'memberId', 'familyId'])
+          ? String(pick(row, ['Пользователь_ID', 'Персональный_ID', 'ID_Пользователя', 'memberId', 'familyId']))
           : undefined,
         memberName: pick(row, ['Член_семьи', 'memberName'])
           ? String(pick(row, ['Член_семьи', 'memberName']))
