@@ -826,7 +826,7 @@ function handleGeminiVision(payload) {
     });
   }
 
-  var apiKey = getGeminiApiKey(payload.apiKey);
+  var apiKey = getGeminiApiKey();
   if (!apiKey) {
     return jsonResponse({
       success: false,
@@ -835,12 +835,12 @@ function handleGeminiVision(payload) {
     });
   }
 
-  var models = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'];
+  var models = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.1-flash-lite'];
   var lastError = '';
 
   for (var m = 0; m < models.length; m++) {
     var modelName = models[m];
-    var url = 'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent?key=' + apiKey;
+    var url = 'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent';
     var generationConfig = {
       temperature: 0.1,
       maxOutputTokens: 4096,
@@ -867,6 +867,7 @@ function handleGeminiVision(payload) {
         var options = {
           method: 'post',
           contentType: 'application/json',
+          headers: { 'x-goog-api-key': apiKey },
           payload: JSON.stringify(body),
           muteHttpExceptions: true
         };
@@ -888,7 +889,7 @@ function handleGeminiVision(payload) {
             return jsonResponse({ success: true, model: modelName, text: reply.trim() });
           }
         } else if (code === 503 || code === 429) {
-          lastError = 'HTTP ' + code + ' (' + modelName + '): временная перегрузка сервера';
+          lastError = 'HTTP ' + code + ' (' + modelName + '): ' + responseText;
           if (attempt < maxAttempts) {
             Utilities.sleep(1500 * attempt);
           }
@@ -910,7 +911,11 @@ function handleGeminiVision(payload) {
   }
 
   logErrorToSheet('GeminiVision', lastError, '', prompt);
-  return jsonResponse({ success: false, error: 'VISION_FAILED', message: lastError });
+  return jsonResponse({
+    success: false,
+    error: lastError || 'VISION_FAILED',
+    message: lastError || 'Gemini не вернул результат'
+  });
 }
 
 function jsonResponse(data) {

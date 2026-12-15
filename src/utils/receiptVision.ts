@@ -27,14 +27,6 @@ type ProgressFn = (step: string) => void;
 
 const CATEGORY_IDS = EXPENSE_CATEGORIES.map((c) => c.id);
 
-function getApiKey(): string {
-  try {
-    return (localStorage.getItem('app-gemini-api-key') || '').trim();
-  } catch {
-    return '';
-  }
-}
-
 function buildPrompt(): string {
   const categories = EXPENSE_CATEGORIES.map((c) => `${c.id} (${c.label})`).join(', ');
   return [
@@ -126,38 +118,10 @@ export function parseReceiptJson(raw: string, fallbackMerchant?: string): Receip
   };
 }
 
-async function callGeminiDirect(base64: string, mimeType: string, prompt: string, apiKey: string): Promise<string> {
-  const models = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'];
-  let lastErr = '';
-  for (const model of models) {
-    try {
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{ parts: [{ inline_data: { mime_type: mimeType, data: base64 } }, { text: prompt }] }],
-            generationConfig: { temperature: 0.1, maxOutputTokens: 4096, responseMimeType: 'application/json' },
-          }),
-        },
-      );
-      if (res.ok) {
-        const data = await res.json();
-        const text = (data?.candidates?.[0]?.content?.parts ?? []).map((p: any) => p.text || '').join('').trim();
-        if (text) return text;
-      }
-    } catch (e) {
-      lastErr = String(e);
-    }
-  }
-  throw new Error('Gemini API не вернул результат' + (lastErr ? ': ' + lastErr : ''));
-}
-
 /**
  * Распознавание чека: PDF передаётся как есть (base64 + application/pdf, без canvas-сжатия),
- * изображение — сжимается на клиенте → relay через Apps Script (без VPN) →
- * fallback на прямой Gemini → строгий JSON с позициями и авто-категориями.
+ * изображение — сжимается на клиенте → relay через Apps Script (без VPN),
+ * где GEMINI_API_KEY хранится в PropertiesService → строгий JSON с позициями.
  */
 export async function recognizeReceipt(file: File, onProgress?: ProgressFn): Promise<ReceiptVisionResult> {
   const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
@@ -184,43 +148,40 @@ export async function recognizeReceipt(file: File, onProgress?: ProgressFn): Pro
   }
 
   const prompt = buildPrompt();
-  const apiKey = getApiKey();
   const appsScriptUrl = getAppsScriptUrl();
-  const useRelay = appsScriptUrl.includes('script.google.com');
-  let raw = '';
+  if (!appsScriptUrl) {
+    throw new Error('Не настроен URL Google Apps Script. Укажите его в Настройках.');
+  }
 
   onProgress?.(isPdf ? 'Разбор PDF-квитанции нейросетью…' : 'Распознавание позиций чека нейросетью…');
-  if (useRelay) {
-    try {
-      const res = await fetch(appsScriptUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({
-          action: 'geminiVision',
-          image: base64,
-          data: base64,
-          mimeType,
-          prompt,
-          responseMimeType: 'application/json',
-          apiKey,
-        }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.success && data.text) raw = String(data.text);
-      }
-    } catch (e) {
-      console.warn('Gemini relay notice:', e);
-    }
+
+  let res: Response;
+  try {
+    res = await fetch(appsScriptUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        action: 'ocrReceipt',
+        image: base64,
+        data: base64,
+        mimeType,
+        prompt,
+        responseMimeType: 'application/json',
+      }),
+    });
+  } catch (e) {
+    throw new Error('Не удалось связаться с OCR-шлюзом Apps Script: ' + (e instanceof Error ? e.message : String(e)));
   }
 
-  if (!raw && apiKey) {
-    raw = await callGeminiDirect(base64, mimeType, prompt, apiKey);
+  const data = await res.json().catch(() => null);
+  if (!res.ok) {
+    const reason = data?.message || data?.error || '';
+    throw new Error(`OCR-шлюз вернул HTTP ${res.status}${reason ? ': ' + reason : ''}`);
+  }
+  if (!data?.success || !data.text) {
+    const reason = data?.message || data?.error || 'Gemini не вернул результат';
+    throw new Error(String(reason));
   }
 
-  if (!raw) {
-    throw new Error('Не удалось распознать чек: проверьте ключ Gemini API в Настройках или доступность Apps Script.');
-  }
-
-  return parseReceiptJson(raw, file.name.replace(/\.[^.]+$/, ''));
+  return parseReceiptJson(String(data.text), file.name.replace(/\.[^.]+$/, ''));
 }
