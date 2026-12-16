@@ -17,8 +17,10 @@ import {
   resetRemoteUserPassword,
   sendVerificationCodeOtp,
   testAppsScriptConnection,
-  updateRemoteUser2FA
+  updateRemoteUser2FA,
+  readIncomingCloudParams,
 } from '../config/api';
+import { ConnectDatabaseWizard } from '../components/onboarding/ConnectDatabaseWizard';
 import { verifyTOTPCode } from '../utils/totp';
 import { cacheUserLocally, normalizeRemoteUser } from '../utils/remoteUser';
 
@@ -65,6 +67,13 @@ export const AuthPage: React.FC = () => {
   const [regEmail, setRegEmail] = useState('');
   const [regPassword, setRegPassword] = useState('');
   const [regFamilyRole, setRegFamilyRole] = useState<FamilyRole>('head');
+  const [regFamilyCode, setRegFamilyCode] = useState<string>(() => {
+    try {
+      return (localStorage.getItem('app-family-code') || '').trim().toUpperCase();
+    } catch {
+      return '';
+    }
+  });
 
   // Email verification state for anti-spam & account security
   const [regStep, setRegStep] = useState<'form' | 'verify'>('form');
@@ -103,6 +112,36 @@ export const AuthPage: React.FC = () => {
     }
     return () => clearTimeout(timer);
   }, [resetCountdown]);
+
+  // Новое устройство открыло семейную ссылку: сохраняем api/family и сразу
+  // открываем регистрацию с подставленным кодом семьи.
+  React.useEffect(() => {
+    const incoming = readIncomingCloudParams();
+    if (incoming.apiUrl) {
+      setAppsScriptUrl(incoming.apiUrl);
+    }
+    if (incoming.familyCode) {
+      localStorage.setItem('app-family-code', incoming.familyCode);
+      setRegFamilyCode(incoming.familyCode);
+      setRegFamilyRole('spouse');
+      setMode('register');
+      setRegStep('form');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  React.useEffect(() => {
+    try {
+      const code = regFamilyCode.trim().toUpperCase();
+      if (code) {
+        localStorage.setItem('app-family-code', code);
+      } else {
+        localStorage.removeItem('app-family-code');
+      }
+    } catch {
+      // ignore
+    }
+  }, [regFamilyCode]);
 
   const [successToast, setSuccessToast] = useState<string | null>(null);
 
@@ -436,6 +475,23 @@ export const AuthPage: React.FC = () => {
     }
   };
 
+  const handleDatabaseConnected = (familyCode?: string) => {
+    if (familyCode) {
+      localStorage.setItem('app-family-code', familyCode);
+      setRegFamilyCode(familyCode);
+      setRegFamilyRole('spouse');
+    } else {
+      setRegFamilyCode('');
+      setRegFamilyRole('head');
+    }
+    setMode('register');
+    setRegStep('form');
+    setDuplicatePromptEmail(null);
+    setCodeError(null);
+    setSuccessToast('✅ База подключена и инициализирована. Создайте аккаунт семьи.');
+    setTimeout(() => setSuccessToast(null), 4500);
+  };
+
   const completeLocalRegistration = async (
     cleanEmail: string,
     method: 'email_local' | 'email_otp' | 'google',
@@ -455,6 +511,7 @@ export const AuthPage: React.FC = () => {
       password: regPassword.trim() || (method === 'google' ? 'google_oauth_verified' : 'pass1234'),
       familyRole: existing?.familyRole || regFamilyRole,
       familyName: existing?.familyName || 'Моя семья',
+      familyCode: regFamilyCode.trim().toUpperCase() || undefined,
       isDemo: false,
       registeredAt: existing?.registeredAt || new Date().toISOString(),
       registeredMethod: existing?.registeredMethod || method,
@@ -871,6 +928,11 @@ export const AuthPage: React.FC = () => {
         {/* MODE C: WELCOME / MAIN SCREEN (Minimalist & Gorgeous) */}
         {mode === 'welcome' && (
           <div className="space-y-4 animate-fade-in">
+            {/* Onboarding Wizard: показываем, пока не подключён URL шлюза */}
+            {!isBackendConfigured && (
+              <ConnectDatabaseWizard onConnected={handleDatabaseConnected} />
+            )}
+
             {/* 4 Feature Cards */}
             <div className="grid grid-cols-2 gap-2.5">
               <div className="p-3.5 rounded-3xl bg-white dark:bg-[#161b26] border border-purple-100/60 dark:border-purple-500/20 shadow-xs flex flex-col justify-between">
@@ -1014,7 +1076,7 @@ export const AuthPage: React.FC = () => {
                     value={loginId}
                     onChange={(e) => setLoginId(e.target.value)}
                     className="w-full pl-9 pr-3 py-2 text-xs rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/50 dark:bg-[#1a202c] text-gray-900 dark:text-white font-medium focus:outline-none focus:ring-2 focus:ring-purple-500"
-                    placeholder="name@example.com или FAM-0000"
+                    placeholder="name@example.com или FAM-XXXX"
                     required
                   />
                   <Mail size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" />
@@ -1294,6 +1356,21 @@ export const AuthPage: React.FC = () => {
               </div>
             )}
 
+            {regFamilyCode && (
+              <div className="p-3 rounded-2xl bg-purple-50 dark:bg-purple-950/50 border border-purple-200 dark:border-purple-800 flex items-start gap-2">
+                <UserPlus size={15} className="text-purple-700 dark:text-purple-300 flex-shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <p className="text-[11px] font-black text-purple-900 dark:text-purple-200">
+                    Вы присоединяетесь к семье{' '}
+                    <span className="font-mono">{regFamilyCode}</span>
+                  </p>
+                  <p className="text-[10px] text-purple-800/80 dark:text-purple-300/80 leading-snug mt-0.5">
+                    Семейная база уже подключена. Зарегистрируйтесь по email — Google-аккаунт не обязателен.
+                  </p>
+                </div>
+              </div>
+            )}
+
             {!isBackendConfigured && !isGooglePreAuth && (
               <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-[11px] text-amber-900 dark:text-amber-200 space-y-1.5">
                 <p className="font-bold">Бэкенд не подключён</p>
@@ -1376,6 +1453,22 @@ export const AuthPage: React.FC = () => {
                   </option>
                 ))}
               </select>
+            </div>
+
+            <div>
+              <label className="text-[10px] font-bold text-gray-400 block mb-1">
+                Код семьи / приглашения (FAM-XXXX, необязательно)
+              </label>
+              <input
+                type="text"
+                value={regFamilyCode}
+                onChange={(e) => setRegFamilyCode(e.target.value.toUpperCase())}
+                placeholder="FAM-XXXX"
+                className="w-full px-3 py-1.5 text-xs rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/50 dark:bg-[#1a202c] text-gray-900 dark:text-white font-mono uppercase font-bold focus:outline-none focus:ring-2 focus:ring-purple-500"
+              />
+              <p className="text-[9px] text-gray-400 mt-1 leading-snug">
+                Если вы открыли семейную ссылку, код уже подставлен автоматически.
+              </p>
             </div>
 
             {duplicatePromptEmail && (
@@ -1747,7 +1840,7 @@ export const AuthPage: React.FC = () => {
                       type="text"
                       value={customGoogleName}
                       onChange={(e) => setCustomGoogleName(e.target.value)}
-                      placeholder="Например: Ильнар Ямаев"
+                      placeholder="Например: Иван Иванов"
                       className="w-full px-2.5 py-1.5 text-xs rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-[#161b26] font-bold"
                     />
                   </div>

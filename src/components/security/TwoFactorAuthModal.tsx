@@ -30,7 +30,7 @@ export const TwoFactorAuthModal: React.FC<Props> = ({ isOpen, onClose }) => {
         return;
       }
 
-      const targetEmail = userProfile?.email || 'yamayev2010@yandex.ru';
+      const targetEmail = userProfile?.email || 'user@family.local';
       generateTOTPQRCodeUrl(totpSecret, targetEmail).then((url) => {
         setQrCodeDataUrl(url);
         setLoadingQr(false);

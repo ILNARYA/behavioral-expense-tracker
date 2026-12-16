@@ -4,7 +4,7 @@ import path from 'path';
 
 const chromePath = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
 const outputDir = path.resolve('./public/screenshots');
-const artifactDir = 'C:\\Users\\Yamaev\\.gemini\\antigravity\\brain\\bef910c9-2cd6-4c29-8dda-0cc5caa1a429';
+const artifactDir = process.env.SCREENSHOT_ARTIFACT_DIR || outputDir;
 
 if (!fs.existsSync(outputDir)) {
   fs.mkdirSync(outputDir, { recursive: true });

@@ -6,7 +6,7 @@ import {
   RefreshCw, CheckCircle2, FileSpreadsheet, Moon, Sun,
   Users, Lock, EyeOff, KeyRound, QrCode,
   UserCheck, UserPlus, Baby, Sparkles, LogOut, Trash2,
-  Share2, Download, User
+  Share2, Download, User, X, Copy, Loader2
 } from 'lucide-react';
 import { exportFinanceDataToExcel, parseExcelImport } from '../utils/excelService';
 import { useTheme } from '../context/ThemeContext';
@@ -21,7 +21,8 @@ import { formatCurrency } from '../utils/formatters';
 import { formatMonthLabel } from '../utils/months';
 import { getCategory } from '../data/categories';
 import { expenseBelongsToMember } from '../utils/memberScope';
-import { DEFAULT_APPS_SCRIPT_URL, updateRemoteUser2FA } from '../config/api';
+import { DEFAULT_APPS_SCRIPT_URL, buildFamilyShareUrl, updateRemoteUser2FA } from '../config/api';
+import { generateQRCodeDataUrl } from '../utils/qr';
 
 interface Connection {
   id: string;
@@ -34,7 +35,7 @@ interface Connection {
 
 /** Отображаемый ID семейного профиля: MED-1001 → FAM-1001. */
 const familyIdLabel = (personalId?: string) =>
-  personalId ? personalId.replace(/^MED-/, 'FAM-') : 'FAM-0000';
+  personalId ? personalId.replace(/^MED-/, 'FAM-') : '';
 
 const SettingsPage: React.FC = () => {
   const navigate = useNavigate();
@@ -216,18 +217,44 @@ const SettingsPage: React.FC = () => {
     e.target.value = '';
   };
 
+  const buildCurrentFamilyLink = (): string | null => {
+    const targetUrl = (scriptUrlInput.trim() || appsScriptUrl.trim()).trim();
+    if (!targetUrl) return null;
+    const familyId = familyIdLabel(userProfile.personalId).toUpperCase();
+    if (!familyId) return null;
+    return buildFamilyShareUrl(targetUrl, familyId);
+  };
+
   const handleCopyFamilyLink = () => {
-    const targetUrl = scriptUrlInput.trim() || appsScriptUrl.trim();
-    if (!targetUrl) {
-      setMessage('Сначала укажите и сохраните URL развертывания веб-приложения!');
+    const shareUrl = buildCurrentFamilyLink();
+    if (!shareUrl) {
+      setMessage('Сначала укажите URL развёртывания веб-приложения и ID семьи!');
       setTimeout(() => setMessage(null), 3500);
       return;
     }
-    const encodedUrl = encodeURIComponent(targetUrl);
-    const shareUrl = `${window.location.origin}${window.location.pathname}#/?api=${encodedUrl}&syncUrl=${encodedUrl}`;
-    navigator.clipboard.writeText(shareUrl);
+    navigator.clipboard?.writeText(shareUrl);
     setMessage('Семейная ссылка скопирована! Отправьте её жене или родственникам в мессенджере.');
     setTimeout(() => setMessage(null), 4000);
+  };
+
+  const handleShowFamilyQr = async () => {
+    const shareUrl = buildCurrentFamilyLink();
+    if (!shareUrl) {
+      setMessage('Сначала укажите URL развёртывания веб-приложения и ID семьи!');
+      setTimeout(() => setMessage(null), 3500);
+      return;
+    }
+    setFamilyShareLink(shareUrl);
+    setFamilyQrDataUrl('');
+    setFamilyQrError(null);
+    setFamilyQrLoading(true);
+    setShowFamilyQr(true);
+    const qrDataUrl = await generateQRCodeDataUrl(shareUrl, 320);
+    setFamilyQrDataUrl(qrDataUrl);
+    setFamilyQrLoading(false);
+    if (!qrDataUrl) {
+      setFamilyQrError('Не удалось сгенерировать QR-код. Скопируйте ссылку вручную.');
+    }
   };
 
   const [showRegisterModal, setShowRegisterModal] = useState(false);
@@ -235,6 +262,11 @@ const SettingsPage: React.FC = () => {
   const [showChildModal, setShowChildModal] = useState(false);
   const [showFamilyModal, setShowFamilyModal] = useState(false);
   const [show2FAModal, setShow2FAModal] = useState(false);
+  const [showFamilyQr, setShowFamilyQr] = useState(false);
+  const [familyQrDataUrl, setFamilyQrDataUrl] = useState('');
+  const [familyQrError, setFamilyQrError] = useState<string | null>(null);
+  const [familyShareLink, setFamilyShareLink] = useState('');
+  const [familyQrLoading, setFamilyQrLoading] = useState(false);
   const [twoFactorCloudStatus, setTwoFactorCloudStatus] = useState<{
     kind: 'saving' | 'saved' | 'error';
     text: string;
@@ -1162,8 +1194,15 @@ const SettingsPage: React.FC = () => {
                 <Share2 size={13} />
                 <span>Скопировать семейную ссылку для жены / родственников</span>
               </button>
+              <button
+                onClick={handleShowFamilyQr}
+                className="w-full mt-1.5 py-2 px-3 bg-white dark:bg-[#161b26] hover:bg-purple-50 dark:hover:bg-purple-950/40 border border-purple-200 dark:border-purple-800 text-purple-700 dark:text-purple-300 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all active:scale-98"
+              >
+                <QrCode size={14} />
+                <span>Показать QR-код для супруга/супруги</span>
+              </button>
               <p className="text-[9px] text-gray-400 text-center mt-1">
-                При переходе по ссылке на их телефоне база данных подключится автоматически без ручного ввода URL
+                Второй человек наводит камеру iPhone/Android, открывает ссылку с уже вшитым api и регистрируется в семье
               </p>
             </div>
           </div>
@@ -1405,6 +1444,81 @@ const SettingsPage: React.FC = () => {
         isOpen={show2FAModal}
         onClose={() => setShow2FAModal(false)}
       />
+
+      {/* QR-код семейной ссылки (локальная генерация, без внешних CDN) */}
+      {showFamilyQr && (
+        <div className="fixed inset-0 z-[140] flex items-center justify-center bg-black/70 backdrop-blur-sm p-4 animate-fade-in">
+          <div className="w-full max-w-[340px] bg-white dark:bg-[#161b26] rounded-3xl p-5 border border-purple-500/20 shadow-2xl text-gray-900 dark:text-white space-y-3">
+            <div className="flex items-center justify-between pb-3 border-b border-gray-100 dark:border-gray-800">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-xl bg-purple-50 dark:bg-purple-950/60 flex items-center justify-center text-purple-700 dark:text-purple-300">
+                  <QrCode size={18} />
+                </div>
+                <div>
+                  <h3 className="text-sm font-black tracking-tight">QR-код семейной базы</h3>
+                  <p className="text-[10px] text-gray-400">Наведите камеру iPhone или Android</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowFamilyQr(false)}
+                className="w-7 h-7 rounded-xl bg-gray-100 dark:bg-gray-800 flex items-center justify-center text-gray-500 hover:text-gray-900 dark:hover:text-white"
+                aria-label="Закрыть QR-код"
+              >
+                <X size={15} />
+              </button>
+            </div>
+
+            <div className="flex flex-col items-center">
+              {familyQrLoading ? (
+                <div className="w-56 h-56 rounded-2xl bg-gray-50 dark:bg-[#1a202c] border border-gray-200 dark:border-gray-800 flex flex-col items-center justify-center gap-2">
+                  <Loader2 size={22} className="animate-spin text-purple-600" />
+                  <span className="text-[10px] text-gray-400">Генерация QR-кода...</span>
+                </div>
+              ) : familyQrDataUrl ? (
+                <img
+                  src={familyQrDataUrl}
+                  alt="QR-код семейной ссылки"
+                  className="w-56 h-56 rounded-2xl border border-purple-100 dark:border-purple-900/50 bg-white p-2 shadow-xs"
+                />
+              ) : (
+                <div className="w-56 h-56 rounded-2xl bg-gray-50 dark:bg-[#1a202c] border border-gray-200 dark:border-gray-800 flex items-center justify-center p-4 text-center text-[10px] text-gray-400">
+                  {familyQrError || 'Не удалось сгенерировать QR-код'}
+                </div>
+              )}
+            </div>
+
+            <p className="text-[10px] text-gray-500 dark:text-gray-400 text-center leading-snug">
+              Второй человек наводит камеру, открывает ссылку с уже вшитым{' '}
+              <span className="font-mono">?api=...</span> и регистрируется в семье.
+            </p>
+            {familyShareLink && (
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard?.writeText(familyShareLink);
+                  setMessage('Семейная ссылка скопирована!');
+                  setTimeout(() => setMessage(null), 3500);
+                }}
+                className="w-full py-2 px-3 bg-purple-700 hover:bg-purple-800 text-white rounded-xl text-[11px] font-bold flex items-center justify-center gap-1.5 transition-all active:scale-98"
+              >
+                <Copy size={13} />
+                <span>Скопировать семейную ссылку</span>
+              </button>
+            )}
+            <p className="text-[9px] text-center text-gray-400 font-mono truncate">
+              Код семьи: {familyIdLabel(userProfile.personalId) || '—'}
+            </p>
+            <button
+              type="button"
+              onClick={() => setShowFamilyQr(false)}
+              className="w-full py-2 rounded-xl border border-gray-200 dark:border-gray-700 text-xs font-semibold text-gray-500 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800"
+            >
+              Закрыть
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

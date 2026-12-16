@@ -1,6 +1,12 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import type { FamilyMember, UserProfile, FamilyInvite } from '../types';
-import { DEFAULT_APPS_SCRIPT_URL, getAppsScriptUrl, saveAppsScriptUrl, updateRemoteUser2FA } from '../config/api';
+import {
+  DEFAULT_APPS_SCRIPT_URL,
+  getAppsScriptUrl,
+  readIncomingCloudParams,
+  saveAppsScriptUrl,
+  updateRemoteUser2FA,
+} from '../config/api';
 import { isScannerGuardActive } from '../utils/scanGuard';
 import { fetchAllCloudData } from '../utils/sheetsSync';
 import { ROLE_LABELS, cacheUserLocally, normalizeRemoteUser } from '../utils/remoteUser';
@@ -464,22 +470,9 @@ export const FamilyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const [appsScriptUrl, setAppsScriptUrlState] = useState<string>(() => {
     try {
-      const searchParams = new URLSearchParams(window.location.search);
-      const hashQuery = window.location.hash.includes('?')
-        ? window.location.hash.slice(window.location.hash.indexOf('?') + 1)
-        : '';
-      const hashParams = new URLSearchParams(hashQuery);
-      const urlKeys = ['api', 'syncUrl', 'scriptUrl', 'appsScriptUrl'];
-      for (const params of [searchParams, hashParams]) {
-        for (const key of urlKeys) {
-          const incomingUrl = params.get(key);
-          if (incomingUrl && /^https?:\/\//i.test(incomingUrl.trim())) {
-            const cleanUrl = incomingUrl.trim();
-            saveAppsScriptUrl(cleanUrl);
-            return cleanUrl;
-          }
-        }
-      }
+      const incoming = readIncomingCloudParams();
+      if (incoming.apiUrl) saveAppsScriptUrl(incoming.apiUrl);
+      if (incoming.familyCode) localStorage.setItem('app-family-code', incoming.familyCode);
     } catch {
       // fallback
     }

@@ -4,49 +4,41 @@
  * (Поведенческий трекер семейного бюджета)
  * ==============================================================================
  *
+ * БЫСТРЫЙ СТАРТ ДЛЯ ВЛАДЕЛЬЦА КОПИИ ТАБЛИЦЫ:
+ * 1. Откройте свою копию таблицы → «Расширения» → «Apps Script».
+ * 2. Для распознавания чеков вставьте ключ Gemini API в константу GEMINI_API_KEY
+ *    в самом начале этого файла (или задайте GEMINI_API_KEY в «Настройках проекта» →
+ *    «Свойства скрипта»).
+ * 3. «Развернуть» → «Новое развертывание» → «Веб-приложение» → «Доступ: Все».
+ * 4. Скопируйте URL, заканчивающийся на /exec, и вставьте его в PWA.
+ *
  * ВОЗМОЖНОСТИ:
- * 1. Реальная отправка 6-значных кодов на Email (Яндекс, Gmail, Mail.ru) через MailApp.
+ * 1. Реальная отправка 6-значных кодов на Email через MailApp.
  * 2. Реестр пользователей и защита от повторной регистрации (таблица «users»).
  * 3. Полная поддержка восстановления и смены пароля (action: 'resetPassword').
- * 4. Хранение секретов в «Свойствах скрипта» (PropertiesService):
- *    - SPREADSHEET_ID или SPREADSHEET_URL (ваша база данных)
- *    - GEMINI_API_KEY (API ключ нейросети Gemini)
- *    Это архитектурный стандарт: секреты хранятся на защищённых серверах Google,
- *    не раскрываются в браузере клиента и работают без региональных блокировок.
- * 5. Автоматическое создание всех листов и колонок в новой таблице.
- * 6. Нейросетевой OCR-шлюз к Gemini для распознавания фото- и PDF-чеков.
- * 7. Мгновенный каскад моделей при HTTP 404/429/503 без задержек.
- *
- * ИНСТРУКЦИЯ ПО ДОБАВЛЕНИЮ ПЕРЕМЕННЫХ (Свойств скрипта):
- * 1. В левом меню редактора Apps Script нажмите на значок шестерёнки ⚙️ «Настройки проекта» (Project Settings).
- * 2. Прокрутите страницу вниз до раздела «Свойства скрипта» (Script Properties).
- * 3. Нажмите «Добавить свойство скрипта» (Add script property) и введите:
- *
- *    • ПЕРЕМЕННАЯ 1 (Google Таблица):
- *      Свойство (Property): SPREADSHEET_ID   (или SPREADSHEET_URL)
- *      Значение (Value): ID вашей таблицы (из URL) или полная ссылка https://docs.google.com/spreadsheets/d/...
- *
- *    • ПЕРЕМЕННАЯ 2 (Ключ Gemini API):
- *      Свойство (Property): GEMINI_API_KEY
- *      Значение (Value): Ваш ключ из Google AI Studio (начинается с AIzaSy...)
- *
- * 4. Нажмите «Сохранить свойства скрипта».
- * Теперь скрипт автоматически использует этот ключ для OCR-распознавания чеков.
+ * 4. Автоматическое создание всех 7 листов при первом запросе (?action=init / pullAll).
+ * 5. Нейросетевой OCR-шлюз к Gemini для распознавания фото- и PDF-чеков.
+ * 6. Данные всегда берутся из активной таблицы (SpreadsheetApp.getActiveSpreadsheet()).
  */
 
 /**
- * Получение API ключа Gemini из свойств скрипта (Project Settings -> Script Properties):
- * 1. Проверяет GEMINI_API_KEY, GEMINI_KEY, API_KEY в ScriptProperties.
- * 2. Если в свойствах скрипта не задано — использует ключ, переданный из PWA (payload.apiKey).
+ * Ключ Gemini API (необязательно).
+ * Самый простой способ: вставьте ключ из Google AI Studio (начинается с AIzaSy...)
+ * прямо сюда, между кавычками. Если оставить пустым — ключ берётся из
+ * «Настройки проекта» → «Свойства скрипта» → GEMINI_API_KEY.
  */
+const GEMINI_API_KEY = ''; // Например: 'AIzaSy...'
+
 var GEMINI_VISION_MODELS = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.1-flash-lite'];
 
-function getGeminiApiKey(passedKey) {
+/**
+ * Получение API ключа Gemini: сначала из свойств скрипта GEMINI_API_KEY,
+ * затем из константы GEMINI_API_KEY в начале файла.
+ */
+function getGeminiApiKey() {
   try {
     var props = PropertiesService.getScriptProperties();
-    var key = props.getProperty('GEMINI_API_KEY')
-           || props.getProperty('GEMINI_KEY')
-           || props.getProperty('API_KEY');
+    var key = props.getProperty('GEMINI_API_KEY');
     if (key && key.trim()) {
       return key.trim();
     }
@@ -54,42 +46,37 @@ function getGeminiApiKey(passedKey) {
     Logger.log('Property GEMINI_API_KEY read notice: ' + err);
   }
 
-  if (passedKey && typeof passedKey === 'string' && passedKey.trim()) {
-    return passedKey.trim();
+  if (typeof GEMINI_API_KEY === 'string' && GEMINI_API_KEY.trim()) {
+    return GEMINI_API_KEY.trim();
   }
 
   return '';
 }
 
+function getGeminiApiKeySource() {
+  try {
+    var props = PropertiesService.getScriptProperties();
+    if (props.getProperty('GEMINI_API_KEY')) return 'ScriptProperties';
+  } catch (err) {
+    Logger.log('Property GEMINI_API_KEY read notice: ' + err);
+  }
+  if (typeof GEMINI_API_KEY === 'string' && GEMINI_API_KEY.trim()) return 'Constant';
+  return 'None';
+}
+
 /**
- * Получение объекта Google Таблицы:
- * 1. Сначала из «Свойств скрипта» (Script Properties: SPREADSHEET_ID или SPREADSHEET_URL)
- * 2. Если не задано — из связанной активной таблицы (SpreadsheetApp.getActiveSpreadsheet())
+ * Получение объекта Google Таблицы.
+ * Скрипт встроен в копию таблицы, поэтому всегда работаем с активной таблицей.
  */
 function getSpreadsheet() {
   try {
-    var props = PropertiesService.getScriptProperties();
-    var sheetIdOrUrl = props.getProperty('SPREADSHEET_ID') || props.getProperty('SPREADSHEET_URL');
-    if (sheetIdOrUrl) {
-      sheetIdOrUrl = sheetIdOrUrl.trim();
-      if (sheetIdOrUrl.indexOf('http') === 0) {
-        return SpreadsheetApp.openByUrl(sheetIdOrUrl);
-      } else {
-        return SpreadsheetApp.openById(sheetIdOrUrl);
-      }
-    }
-  } catch (err) {
-    Logger.log('Property SPREADSHEET_ID / SPREADSHEET_URL notice: ' + err);
-  }
-
-  try {
     var active = SpreadsheetApp.getActiveSpreadsheet();
     if (active) return active;
-  } catch (err2) {
-    Logger.log('Active spreadsheet notice: ' + err2);
+  } catch (err) {
+    Logger.log('Active spreadsheet notice: ' + err);
   }
 
-  throw new Error('Не найдена Google Таблица. Укажите свойство скрипта SPREADSHEET_ID или SPREADSHEET_URL в настройках проекта.');
+  throw new Error('Не удалось получить активную Google Таблицу. Откройте копию таблицы и запустите скрипт из её меню «Расширения → Apps Script».');
 }
 
 /**
@@ -109,8 +96,13 @@ function authorizeAllPermissions() {
   Logger.log('--- Запуск первичной авторизации всех разрешений ---');
 
   // 1. Авторизация MailApp (отправка писем с кодами)
-  var userEmail = Session.getActiveUser().getEmail() || 'yamayev2010@yandex.ru';
-  Logger.log('1. MailApp проверен для: ' + userEmail);
+  var userEmail = '';
+  try {
+    userEmail = Session.getActiveUser().getEmail() || '';
+  } catch (sessionErr) {
+    Logger.log('Session.getActiveUser notice: ' + sessionErr);
+  }
+  Logger.log('1. MailApp проверен' + (userEmail ? ' для: ' + userEmail : ''));
 
   // 2. Авторизация UrlFetchApp (вызовы Gemini API для OCR чеков)
   var res = UrlFetchApp.fetch('https://generativelanguage.googleapis.com', { muteHttpExceptions: true });
@@ -266,28 +258,6 @@ function initializeAllSheets(ss) {
   getOrCreateSheet(ss, SHEET_NAMES.LOGS, [
     'Время', 'Этап', 'Статус', 'Сообщение / Ошибка', 'Детали (модель / размер)'
   ]);
-}
-
-/** Удаляет только устаревшие листы, никогда не затрагивая актуальные. */
-function cleanupLegacySheets(ss) {
-  var legacyNames = [
-    'Медицинские_Расходы',
-    'Анализы_и_Биомаркеры',
-    'Индекс_Здоровья_Сводка',
-    'Пользователи_и_Семьи',
-    'Логи_и_Ошибки'
-  ];
-  var removed = [];
-  for (var i = 0; i < legacyNames.length; i++) {
-    var name = legacyNames[i];
-    if (ACTIVE_SHEET_NAMES.indexOf(name) !== -1) continue;
-    var sheet = ss.getSheetByName(name);
-    if (sheet) {
-      ss.deleteSheet(sheet);
-      removed.push(name);
-    }
-  }
-  return removed;
 }
 
 function appendRecordToSheet(sheet, record) {
@@ -470,7 +440,17 @@ function doGet(e) {
     var action = (e && e.parameter && e.parameter.action) || 'ping';
     var email = (e && e.parameter && e.parameter.email) || '';
 
-    // 0. Проверка связи и статуса конфигурации (включая GEMINI_API_KEY)
+    // 0. Инициализация базы: создаёт все 7 листов с заголовками, если их ещё нет
+    if (action === 'init' || action === 'initialize') {
+      return jsonResponse({
+        success: true,
+        message: 'База инициализирована: все листы готовы к работе',
+        sheets: ACTIVE_SHEET_NAMES,
+        spreadsheetName: ss.getName()
+      });
+    }
+
+    // 0.1. Проверка связи и статуса конфигурации (включая GEMINI_API_KEY)
     if (action === 'ping' || action === 'status' || action === 'checkGeminiConfig') {
       var geminiKey = getGeminiApiKey();
       return jsonResponse({
@@ -478,19 +458,8 @@ function doGet(e) {
         status: 'OK',
         spreadsheetConnected: true,
         geminiConfigured: Boolean(geminiKey && geminiKey.length > 5),
-        geminiSource: geminiKey ? 'ScriptProperties' : 'None',
+        geminiSource: getGeminiApiKeySource(),
         timestamp: new Date().toISOString()
-      });
-    }
-
-    // 0.2. Безопасная очистка устаревших медицинских листов (GET ?action=cleanupLegacySheets)
-    if (action === 'cleanupLegacySheets') {
-      var removedLegacy = cleanupLegacySheets(ss);
-      return jsonResponse({
-        success: true,
-        removed: removedLegacy,
-        removedCount: removedLegacy.length,
-        activeSheets: ACTIVE_SHEET_NAMES
       });
     }
 
@@ -512,7 +481,11 @@ function doGet(e) {
     if (action === 'listModels') {
       var listApiKey = getGeminiApiKey();
       if (!listApiKey) {
-        return jsonResponse({ success: false, error: 'GEMINI_KEY_MISSING' });
+        return jsonResponse({
+          success: false,
+          error: 'GEMINI_KEY_MISSING',
+          message: 'Не задан GEMINI_API_KEY в настройках скрипта'
+        });
       }
       try {
         var listUrl = 'https://generativelanguage.googleapis.com/v1beta/models?key=' + listApiKey;
@@ -543,7 +516,11 @@ function doGet(e) {
       var testModelName = (e && e.parameter && e.parameter.model) || GEMINI_VISION_MODELS[0];
       var testApiKey = getGeminiApiKey();
       if (!testApiKey) {
-        return jsonResponse({ success: false, error: 'GEMINI_KEY_MISSING' });
+        return jsonResponse({
+          success: false,
+          error: 'GEMINI_KEY_MISSING',
+          message: 'Не задан GEMINI_API_KEY в настройках скрипта'
+        });
       }
       var tStart = new Date().getTime();
       var testUrl = 'https://generativelanguage.googleapis.com/v1beta/models/' + testModelName + ':generateContent?key=' + testApiKey;
@@ -989,14 +966,13 @@ function doPost(e) {
     var payload = JSON.parse(e.postData.contents);
     var action = payload.action || 'sync';
 
-    // 0. БЕЗОПАСНАЯ ОЧИСТКА УСТАРЕВШИХ МЕДИЦИНСКИХ ЛИСТОВ
-    if (action === 'cleanupLegacySheets') {
-      var removedLegacyPost = cleanupLegacySheets(ss);
+    // 0. Инициализация базы (POST ?action=init)
+    if (action === 'init' || action === 'initialize') {
       return jsonResponse({
         success: true,
-        removed: removedLegacyPost,
-        removedCount: removedLegacyPost.length,
-        activeSheets: ACTIVE_SHEET_NAMES
+        message: 'База инициализирована: все листы готовы к работе',
+        sheets: ACTIVE_SHEET_NAMES,
+        spreadsheetName: ss.getName()
       });
     }
 
@@ -1157,11 +1133,11 @@ function handleGeminiVision(payload) {
 
   var apiKey = getGeminiApiKey();
   if (!apiKey) {
-    logToSheet('2. Проверка GEMINI_API_KEY', 'ERROR', 'API-ключ Gemini не найден в свойствах скрипта', 'Проверены: GEMINI_API_KEY, GEMINI_KEY, API_KEY');
+    logToSheet('2. Проверка GEMINI_API_KEY', 'ERROR', 'Не задан GEMINI_API_KEY в настройках скрипта', 'Проверены: GEMINI_API_KEY (свойства скрипта) и константа GEMINI_API_KEY');
     return jsonResponse({
       success: false,
       error: 'GEMINI_KEY_MISSING',
-      message: 'API ключ Gemini не найден. Добавьте свойство GEMINI_API_KEY в Настройках проекта (Project Settings -> Script Properties) Google Apps Script.'
+      message: 'Не задан GEMINI_API_KEY в настройках скрипта'
     });
   }
   logToSheet('2. Проверка GEMINI_API_KEY', 'OK', 'API-ключ Gemini найден', 'ключ скрыт');

@@ -4,6 +4,55 @@
 
 export const DEFAULT_APPS_SCRIPT_URL = import.meta.env.VITE_APPS_SCRIPT_URL || '';
 
+/**
+ * Ссылка на эталонную Google Таблицу-шаблон для BYOD-копирования.
+ * Автору нужно заменить placeholder на ссылку вида
+ * https://docs.google.com/spreadsheets/d/<ID_ЭТАЛОННОЙ_ТАБЛИЦЫ>/copy
+ */
+export const TEMPLATE_SHEET_COPY_URL =
+  'https://docs.google.com/spreadsheets/d/1ZWAewTo6E_DXM-bw6a2p0f39ZgtyivUv1i7Wt9jDuYA/copy';
+
+export const isValidAppsScriptUrl = (url: string): boolean =>
+  /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec(?:\?.*)?$/i.test(url.trim());
+
+/** Собирает ссылку-приглашение вида <ORIGIN><BASE_PATH>?api=...&family=... */
+export const buildFamilyShareUrl = (gatewayUrl: string, familyId: string): string => {
+  const basePath = import.meta.env.BASE_URL || '/';
+  const normalizedBase = basePath.endsWith('/') ? basePath : `${basePath}/`;
+  return `${window.location.origin}${normalizedBase}?api=${encodeURIComponent(gatewayUrl.trim())}&family=${encodeURIComponent(familyId.trim())}`;
+};
+
+/** Читает api / family из query string или hash-роута (оба варианта поддерживаются). */
+export const readIncomingCloudParams = (): { apiUrl: string; familyCode: string } => {
+  let apiUrl = '';
+  let familyCode = '';
+  try {
+    const searchParams = new URLSearchParams(window.location.search);
+    const hashQuery = window.location.hash.includes('?')
+      ? window.location.hash.slice(window.location.hash.indexOf('?') + 1)
+      : '';
+    const hashParams = new URLSearchParams(hashQuery);
+    const urlKeys = ['api', 'syncUrl', 'scriptUrl', 'appsScriptUrl'];
+    for (const params of [searchParams, hashParams]) {
+      if (!apiUrl) {
+        for (const key of urlKeys) {
+          const incomingUrl = params.get(key);
+          if (incomingUrl && /^https?:\/\//i.test(incomingUrl.trim())) {
+            apiUrl = incomingUrl.trim();
+            break;
+          }
+        }
+      }
+      if (!familyCode) {
+        familyCode = (params.get('family') || params.get('familyId') || '').trim().toUpperCase();
+      }
+    }
+  } catch {
+    // ignore malformed URLs
+  }
+  return { apiUrl, familyCode };
+};
+
 export const getAppsScriptUrl = (): string => {
   try {
     const saved = localStorage.getItem('app-google-script-url');
@@ -72,6 +121,34 @@ export async function testAppsScriptConnection(url?: string): Promise<{ ok: bool
     return {
       ok: false,
       message: err?.name === 'AbortError' ? 'Превышен таймаут проверки' : err?.message || 'Ошибка сети',
+    };
+  }
+}
+
+/** Проверяет связь и создаёт/дополняет все 7 листов через ?action=init. */
+export async function initializeRemoteDatabase(
+  url?: string,
+): Promise<{ ok: boolean; message: string; sheets?: string[] }> {
+  const target = (url ?? getAppsScriptUrl()).trim();
+  if (!target) return { ok: false, message: 'URL не указан' };
+  try {
+    const separator = target.includes('?') ? '&' : '?';
+    const res = await fetchWithTimeout(`${target}${separator}action=init`, { method: 'GET' });
+    if (!res.ok) return { ok: false, message: `HTTP ${res.status}` };
+    const data = await res.json();
+    if (data && data.success) {
+      return {
+        ok: true,
+        message: data.message || 'База инициализирована',
+        sheets: Array.isArray(data.sheets) ? data.sheets : undefined,
+      };
+    }
+    return { ok: false, message: String(data?.message || data?.error || 'Сервер ответил ошибкой') };
+  } catch (err: any) {
+    console.warn('initializeRemoteDatabase error:', err);
+    return {
+      ok: false,
+      message: err?.name === 'AbortError' ? 'Превышен таймаут инициализации' : err?.message || 'Ошибка сети',
     };
   }
 }
