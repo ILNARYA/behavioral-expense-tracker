@@ -6,7 +6,7 @@ export interface CompressedImage {
   height: number;
 }
 
-const MAX_DIM = 1200;
+const MAX_DIM = 1400;
 const JPEG_QUALITY = 0.8;
 
 export async function fileToBase64(file: File): Promise<{ dataUrl: string; base64: string; mimeType: string }> {
@@ -35,27 +35,35 @@ function fitWithin(w: number, h: number, max: number): { width: number; height: 
   return { width: Math.round(w * scale), height: Math.round(h * scale) };
 }
 
-/** Сжатие изображения до ~1200px и JPEG ~0.8 перед отправкой в Vision API. */
+/**
+ * Сжатие фото перед отправкой в Vision API: canvas → maxDimension 1400px → JPEG 0.8.
+ * Для drawable-изображений исходник читается через object URL, а base64 получается
+ * уже после canvas-сжатия (важно для тяжёлых фото с камеры iPhone).
+ */
 export async function compressImage(
   file: File,
-  maxDim: number = MAX_DIM,
+  maxDimension: number = MAX_DIM,
   quality: number = JPEG_QUALITY,
 ): Promise<CompressedImage> {
-  const original = await fileToBase64(file);
+  const isImageFile = file.type.startsWith('image/') || /\.(jpe?g|png|webp|bmp|heic|heif)$/i.test(file.name);
   const nonDrawable =
-    !file.type.startsWith('image/') || file.type === 'image/gif' || file.type === 'image/svg+xml';
-  if (nonDrawable) return { ...original, width: 0, height: 0 };
+    !isImageFile || file.type === 'image/gif' || file.type === 'image/svg+xml';
+  if (nonDrawable) {
+    const original = await fileToBase64(file);
+    return { ...original, width: 0, height: 0 };
+  }
 
+  const objectUrl = URL.createObjectURL(file);
   try {
-    const img = await loadImage(original.dataUrl);
+    const img = await loadImage(objectUrl);
     const srcW = img.naturalWidth || img.width;
     const srcH = img.naturalHeight || img.height;
-    const { width, height } = fitWithin(srcW, srcH, maxDim);
+    const { width, height } = fitWithin(srcW, srcH, maxDimension);
     const canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;
     const ctx = canvas.getContext('2d');
-    if (!ctx) return { ...original, width: srcW, height: srcH };
+    if (!ctx) throw new Error('Canvas 2D context unavailable');
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, width, height);
     ctx.drawImage(img, 0, 0, width, height);
@@ -64,6 +72,9 @@ export async function compressImage(
     const base64 = dataUrl.split(',')[1] ?? '';
     return { dataUrl, base64, mimeType, width, height };
   } catch {
+    const original = await fileToBase64(file);
     return { ...original, width: 0, height: 0 };
+  } finally {
+    URL.revokeObjectURL(objectUrl);
   }
 }

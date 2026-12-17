@@ -6,7 +6,7 @@ import { compressImage, fileToBase64 } from './imageCompress';
 export const MAX_RECEIPT_FILE_MB = 4;
 
 /** Таймаут запроса к Google Apps Script, мс. */
-export const RECEIPT_REQUEST_TIMEOUT_MS = 45_000;
+export const RECEIPT_REQUEST_TIMEOUT_MS = 90_000;
 
 export interface ReceiptVisionItem {
   name: string;
@@ -193,7 +193,7 @@ export async function recognizeReceipt(file: File, onProgress?: ProgressFn): Pro
     const errorMessage = e instanceof Error ? e.message : String(e);
     const aborted = errorName === 'AbortError' || /abort/i.test(errorMessage);
     const message = aborted
-      ? `Apps Script не ответил за ${RECEIPT_REQUEST_TIMEOUT_MS / 1000} с (таймаут). Проверьте развёртывание скрипта и интернет.`
+      ? `Apps Script не ответил за ${RECEIPT_REQUEST_TIMEOUT_MS / 1000} секунд (таймаут). Проверьте развёртывание скрипта и интернет.`
       : 'Не удалось связаться с OCR-шлюзом Apps Script: ' + errorMessage;
     console.error('[ReceiptVision] Ошибка запроса к Apps Script', { aborted, error: e });
     throw new Error(message);

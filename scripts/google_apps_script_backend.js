@@ -29,7 +29,8 @@
  */
 const GEMINI_API_KEY = ''; // Например: 'AIzaSy...'
 
-var GEMINI_VISION_MODELS = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.1-flash-lite'];
+// Быстрые модели первыми: каскад переключается на следующую без пауз.
+var GEMINI_VISION_MODELS = ['gemini-3.1-flash-lite', 'gemini-3.8-flash', 'gemini-4-hydrogen'];
 
 /**
  * Получение API ключа Gemini: сначала из свойств скрипта GEMINI_API_KEY,
@@ -1151,7 +1152,8 @@ function handleGeminiVision(payload) {
     var generationConfig = {
       temperature: 0.1,
       maxOutputTokens: 4096,
-      responseMimeType: payload.responseMimeType || 'application/json'
+      responseMimeType: 'application/json',
+      thinkingConfig: { thinkingBudget: 0 }
     };
     if (payload.responseSchema) {
       generationConfig.responseSchema = payload.responseSchema;
@@ -1168,81 +1170,74 @@ function handleGeminiVision(payload) {
       generationConfig: generationConfig
     };
 
-    var maxAttempts = 1;
-    for (var attempt = 1; attempt <= maxAttempts; attempt++) {
-      try {
-        var options = {
-          method: 'post',
-          contentType: 'application/json',
-          headers: { 'x-goog-api-key': apiKey },
-          payload: JSON.stringify(body),
-          muteHttpExceptions: true
-        };
-        var res = UrlFetchApp.fetch(url, options);
-        var code = res.getResponseCode();
-        var responseText = String(res.getContentText() || '');
+    try {
+      var options = {
+        method: 'post',
+        contentType: 'application/json',
+        headers: { 'x-goog-api-key': apiKey },
+        payload: JSON.stringify(body),
+        muteHttpExceptions: true
+      };
+      var res = UrlFetchApp.fetch(url, options);
+      var code = res.getResponseCode();
+      var responseText = String(res.getContentText() || '');
 
-        logToSheet(
-          '3. Вызов модели ' + modelName,
-          (code >= 200 && code < 300) ? 'HTTP ' + code : 'ERROR',
-          'Попытка ' + attempt + '/' + maxAttempts + ', HTTP ' + code,
-          'model=' + modelName + '; ответ: ' + responseText.substring(0, 300)
-        );
+      logToSheet(
+        '3. Вызов модели ' + modelName,
+        (code >= 200 && code < 300) ? 'HTTP ' + code : 'ERROR',
+        'HTTP ' + code,
+        'model=' + modelName + '; ответ: ' + responseText.substring(0, 300)
+      );
 
-        if (code >= 200 && code < 300) {
-          var parsed = JSON.parse(responseText);
-          var reply = '';
-          if (parsed && parsed.candidates && parsed.candidates[0] && parsed.candidates[0].content && parsed.candidates[0].content.parts) {
-            var parts = parsed.candidates[0].content.parts;
-            for (var p = 0; p < parts.length; p++) {
-              if (parts[p].thought === true) continue;
-              if (parts[p].text) reply += parts[p].text;
-            }
+      if (code >= 200 && code < 300) {
+        var parsed = JSON.parse(responseText);
+        var reply = '';
+        if (parsed && parsed.candidates && parsed.candidates[0] && parsed.candidates[0].content && parsed.candidates[0].content.parts) {
+          var parts = parsed.candidates[0].content.parts;
+          for (var p = 0; p < parts.length; p++) {
+            if (parts[p].thought === true) continue;
+            if (parts[p].text) reply += parts[p].text;
           }
-          if (reply && reply.trim()) {
-            var itemsCount = -1;
-            var parseNote = '';
-            try {
-              var cleanedReply = reply.replace(/```json/gi, '').replace(/```/g, '').trim();
-              var jsonStart = cleanedReply.indexOf('{');
-              var jsonEnd = cleanedReply.lastIndexOf('}');
-              var replyJson = jsonStart >= 0 && jsonEnd > jsonStart
-                ? cleanedReply.substring(jsonStart, jsonEnd + 1)
-                : cleanedReply;
-              var replyObj = JSON.parse(replyJson);
-              if (replyObj && Array.isArray(replyObj.items)) {
-                itemsCount = replyObj.items.length;
-              }
-            } catch (parseErr) {
-              parseNote = '; JSON не разобран: ' + parseErr.toString().substring(0, 150);
-            }
-            logToSheet(
-              '4. Результат парсинга',
-              itemsCount >= 0 ? 'OK' : 'WARN',
-              'Распознано позиций: ' + (itemsCount >= 0 ? itemsCount : 'неизвестно') + parseNote,
-              'model=' + modelName + '; response: ' + reply.substring(0, 300)
-            );
-            return jsonResponse({ success: true, model: modelName, text: reply.trim() });
-          }
-          lastError = 'Пустой ответ модели ' + modelName + ': ' + responseText.substring(0, 300);
-          break;
-        } else if (code === 503 || code === 429 || code === 404) {
-          lastError = 'HTTP ' + code + ' (' + modelName + '): ' + responseText;
-          break;
-        } else {
-          lastError = 'HTTP ' + code + ' (' + modelName + '): ' + responseText;
-          break;
         }
-      } catch (e) {
-        lastError = e.toString();
-        logToSheet(
-          '3. Вызов модели ' + modelName,
-          'ERROR',
-          'Исключение: ' + lastError.substring(0, 300),
-          'model=' + modelName + '; попытка ' + attempt + '/' + maxAttempts
-        );
-        break;
+        if (reply && reply.trim()) {
+          var itemsCount = -1;
+          var parseNote = '';
+          try {
+            var cleanedReply = reply.replace(/```json/gi, '').replace(/```/g, '').trim();
+            var jsonStart = cleanedReply.indexOf('{');
+            var jsonEnd = cleanedReply.lastIndexOf('}');
+            var replyJson = jsonStart >= 0 && jsonEnd > jsonStart
+              ? cleanedReply.substring(jsonStart, jsonEnd + 1)
+              : cleanedReply;
+            var replyObj = JSON.parse(replyJson);
+            if (replyObj && Array.isArray(replyObj.items)) {
+              itemsCount = replyObj.items.length;
+            }
+          } catch (parseErr) {
+            parseNote = '; JSON не разобран: ' + parseErr.toString().substring(0, 150);
+          }
+          logToSheet(
+            '4. Результат парсинга',
+            itemsCount >= 0 ? 'OK' : 'WARN',
+            'Распознано позиций: ' + (itemsCount >= 0 ? itemsCount : 'неизвестно') + parseNote,
+            'model=' + modelName + '; response: ' + reply.substring(0, 300)
+          );
+          return jsonResponse({ success: true, model: modelName, text: reply.trim() });
+        }
+        lastError = 'Пустой ответ модели ' + modelName + ': ' + responseText.substring(0, 300);
+        continue;
       }
+
+      // HTTP 503 / 429 / 404 и прочие ошибки: сразу следующая модель, без повторов и пауз.
+      lastError = 'HTTP ' + code + ' (' + modelName + '): ' + responseText;
+    } catch (e) {
+      lastError = e.toString();
+      logToSheet(
+        '3. Вызов модели ' + modelName,
+        'ERROR',
+        'Исключение: ' + lastError.substring(0, 300),
+        'model=' + modelName
+      );
     }
   }
 
